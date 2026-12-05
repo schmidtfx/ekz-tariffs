@@ -116,7 +116,7 @@ The integration uses the **OAuth 2.0 Authorization Code Flow** as specified by E
 │                 │                                    │                  │
 │   Home Assistant│     6. Check EMS link status      │   EKZ Tariffs    │
 │   w/ Tokens     ├──────────────────────────────────>│      API         │
-│                 │     GET /v1/emsLinkStatus          │                  │
+│                 │     GET /v2/emsLink                │                  │
 │                 │     Bearer <access_token>          │                  │
 │                 │                                    │                  │
 │                 │     7. Response: link_required     │                  │
@@ -129,7 +129,7 @@ The integration uses the **OAuth 2.0 Authorization Code Flow** as specified by E
 │                 │                                    │                  │
 │                 │     9. Fetch customer tariffs      │                  │
 │                 ├──────────────────────────────────>│                  │
-│                 │     GET /v1/customerTariffs        │                  │
+│                 │     GET /v2/customerTariffs        │                  │
 │                 │     Bearer <access_token>          │                  │
 │                 │                                    │                  │
 │                 │     10. Customer tariffs data      │                  │
@@ -157,8 +157,8 @@ to the authorization redirect in step 1. See
    - Refreshes expired access tokens
 
 3. **Protected API Endpoints**
-   - `/v1/emsLinkStatus` - Check EMS linking status
-   - `/v1/customerTariffs` - Retrieve customer-specific tariffs
+   - `/v2/emsLink` - Check EMS linking status (`GET`) and unlink (`DELETE`)
+   - `/v2/customerTariffs` - Retrieve customer-specific tariffs
 
 ## Step-by-Step Setup Guide
 
@@ -375,7 +375,7 @@ OAUTH2_SCOPES = ["openid", "offline_access"]
 
 #### 1. Check EMS Link Status
 ```http
-GET https://api.tariffs.ekz.ch/v1/emsLinkStatus
+GET https://api.tariffs.ekz.ch/v2/emsLink
 Authorization: Bearer <access_token>
 
 Query Parameters:
@@ -394,30 +394,46 @@ Query Parameters:
 **Response when linked:**
 ```json
 {
-  "link_status": "linked"
+  "link_status": "link_established",
+  "linking_process_redirect_uri": "https://www.ekz.ch/link?token=..."
 }
+```
+
+Unlinking an EMS instance (invoked automatically when removing the integration):
+```http
+DELETE https://api.tariffs.ekz.ch/v2/emsLink?ems_instance_id=<ems_instance_id>
+Authorization: Bearer <access_token>
 ```
 
 #### 2. Get Customer Tariffs
 ```http
-GET https://api.tariffs.ekz.ch/v1/customerTariffs
+GET https://api.tariffs.ekz.ch/v2/customerTariffs
 Authorization: Bearer <access_token>
 ```
 
 **Response:**
 ```json
 {
-  "tariffs": [
+  "publication_timestamp": "2026-07-31T17:59:04+01:00",
+  "prices": [
     {
-      "tariff_type": "energy",
-      "tariff_name": "400D",
-      "start_timestamp": "2026-02-13T00:00:00+01:00",
-      "end_timestamp": "2026-02-13T00:15:00+01:00",
-      "price": {
-        "chf_per_kwh": 0.2345
+      "start_timestamp": "2026-08-01T00:00:00+01:00",
+      "end_timestamp": "2026-08-01T00:15:00+01:00",
+      "integrated": {
+        "tariff_name": "integrated_400D_directNE7",
+        "base": { "unit": "CHF/m", "value": 8.0 },
+        "energy": { "unit": "CHF/kWh", "value": 0.21209 }
+      },
+      "integrated_complete": {
+        "tariff_name": "integrated_complete_400D_directNE7_lt500MWh_ZH",
+        "base": { "unit": "CHF/m", "value": 8.0 },
+        "energy": { "unit": "CHF/kWh", "value": 0.21369 }
+      },
+      "feed_in": {
+        "tariff_name": "feed_in_spotmarket_HKN_preliminary",
+        "energy": { "unit": "CHF/kWh", "value": 0.06234 }
       }
-    },
-    // ... more tariff entries
+    }
   ]
 }
 ```
@@ -528,7 +544,7 @@ To test the OAuth flow without affecting your production setup:
    OAUTH2_TOKEN = (
        "https://login-test.ekz.ch/auth/realms/myEKZ/protocol/openid-connect/token"
    )
-   API_BASE = "https://test-api.tariffs.ekz.ch/v1"
+   API_BASE = "https://test-api.tariffs.ekz.ch/v2"
    ```
 
 2. Request test credentials from EKZ
@@ -547,9 +563,9 @@ To test the OAuth flow without affecting your production setup:
 
 | Endpoint | Purpose | Auth Required |
 |----------|---------|---------------|
-| `/v1/tariffs` | Public tariffs (no auth) | ❌ No |
-| `/v1/emsLinkStatus` | Check EMS link status | ✅ OAuth |
-| `/v1/customerTariffs` | Customer-specific tariffs | ✅ OAuth |
+| `/v2/tariffs` | Public tariffs (no auth) | ❌ No |
+| `/v2/emsLink` | Check EMS link status (`GET`) / unlink (`DELETE`) | ✅ OAuth |
+| `/v2/customerTariffs` | Customer-specific tariffs | ✅ OAuth |
 
 ### OAuth Parameters
 

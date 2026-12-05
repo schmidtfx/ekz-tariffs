@@ -238,3 +238,27 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if unload_ok:
         hass.data[DOMAIN].pop(entry.entry_id, None)
     return unload_ok
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Unlink the EMS instance on EKZ when an OAuth entry is removed."""
+    if entry.data.get(CONF_AUTH_TYPE) != AUTH_TYPE_OAUTH:
+        return
+
+    ems_instance_id = entry.data.get(CONF_EMS_INSTANCE_ID)
+    if not ems_instance_id:
+        return
+
+    try:
+        implementation = (
+            await config_entry_oauth2_flow.async_get_config_entry_implementation(
+                hass, entry
+            )
+        )
+        oauth_session = config_entry_oauth2_flow.OAuth2Session(
+            hass, entry, implementation
+        )
+        api = EkzTariffsOAuthApi(oauth_session, async_get_clientsession(hass))
+        await api.unlink_ems(ems_instance_id)
+    except Exception as err:
+        _LOGGER.warning("Could not unlink EMS instance %s: %s", ems_instance_id, err)

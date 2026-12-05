@@ -157,14 +157,14 @@ class EkzTariffsOAuthCoordinator(DataUpdateCoordinator[list[TariffSlot]]):
             )
             return slots
         except ClientResponseError as err:
-            # Check if this is an EMS linking error (400 with ems_link in error type)
-            if err.status == 400:
+            # EKZ API v2 returns 403 on /v2/customerTariffs when the EMS is not linked.
+            if err.status == 403:
                 _LOGGER.warning(
                     "EMS not linked yet for instance %s. "
                     "Please complete EMS linking process. Tariff data unavailable until linked.",
                     self._ems_instance_id,
                 )
-                # Return empty list instead of raising error - integration continues to work
                 return []
+            raise UpdateFailed(f"Failed to fetch EKZ customer tariffs: {err}") from err
         except Exception as err:
             raise UpdateFailed(f"Failed to fetch EKZ customer tariffs: {err}") from err
