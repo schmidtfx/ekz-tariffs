@@ -12,9 +12,11 @@ from homeassistant.util import dt as dt_util
 from .const import (
     API_BASE,
     API_CUSTOMER_TARIFFS_PATH,
-    API_EMS_LINK_STATUS_PATH,
+    API_EMS_LINK_PATH,
     API_TARIFFS_PATH,
     INTEGRATED_PREFIX,
+    METERING_DIRECT_NE7,
+    METERING_INDIRECT_NE5,
     REGIONAL_FEE_NONE,
     VAT_RATE,
 )
@@ -22,11 +24,24 @@ from .const import (
 _LOGGER = logging.getLogger(__name__)
 
 
-def _extract_chf_kwh(components: list[dict[str, Any]]) -> float | None:
-    for comp in components:
-        if comp.get("unit") == "CHF_kWh":
-            return comp.get("value")
-    return None
+def _extract_chf_kwh(component: dict[str, Any] | None) -> float | None:
+    if not isinstance(component, dict):
+        return None
+    energy = component.get("energy")
+    if not isinstance(energy, dict) or energy.get("unit") != "CHF/kWh":
+        return None
+    value = energy.get("value")
+    return float(value) if value is not None else None
+
+
+def build_integrated_tariff_name(tariff_name: str) -> str:
+    """Build the EKZ API v2 integrated tariff name including metering suffix."""
+    suffix = "_E" if tariff_name.endswith("_E") else ""
+    base = tariff_name.removesuffix("_E")
+    if base.endswith((f"_{METERING_DIRECT_NE7}", f"_{METERING_INDIRECT_NE5}")):
+        return f"{INTEGRATED_PREFIX}{tariff_name}"
+    metering = METERING_INDIRECT_NE5 if base.startswith("16") else METERING_DIRECT_NE7
+    return f"{INTEGRATED_PREFIX}{base}_{metering}{suffix}"
 
 
 @dataclass(frozen=True)
@@ -72,7 +87,7 @@ class EkzTariffsApi:
         end = dt_util.as_local(end)
 
         params = {
-            "tariff_name": f"{INTEGRATED_PREFIX}{tariff_name}",
+            "tariff_name": build_integrated_tariff_name(tariff_name),
             "start_timestamp": start.isoformat(timespec="seconds"),
             "end_timestamp": end.isoformat(timespec="seconds"),
         }
@@ -107,7 +122,7 @@ class EkzTariffsApi:
     async def _fetch_regional_fee_price(
         self, fee_name: str, start: datetime, end: datetime
     ) -> float | None:
-        """Fetch a regional fee tariff and return its CHF_kWh price."""
+        """Fetch a regional fee tariff and return its CHF/kWh price."""
         params = {
             "tariff_name": fee_name,
             "start_timestamp": start.isoformat(timespec="seconds"),
@@ -125,46 +140,40 @@ class EkzTariffsApi:
 
         # Regional fee responses use the "regional_fees" key instead of "integrated"
         for item in data.get("prices", []):
-            fee = _extract_chf_kwh(item.get("regional_fees", []))
+            fee = _extract_chf_kwh(item.get("regional_fees"))
             if fee is not None:
-                return float(fee)
+                return fee
 
         return None
 
     def _parse_tariff_slots(
         self, data: dict[str, Any], incl_vat: bool = False
     ) -> list[TariffSlot]:
-        """Parse tariff slots from API response."""
+        """Parse tariff slots from API v2 response."""
         slots: list[TariffSlot] = []
         for item in data.get("prices", []):
             start_ts = dt_util.parse_datetime(item["start_timestamp"])
             end_ts = dt_util.parse_datetime(item["end_timestamp"])
             if start_ts is None or end_ts is None:
                 continue
-            price_val = None
-            for comp in item.get("integrated", []):
-                if comp.get("unit") == "CHF_kWh":
-                    price_val = comp.get("value")
-                    if incl_vat:
-                        price_val = price_val * (1 + VAT_RATE)
-                    break
 
-            feed_in_val = _extract_chf_kwh(item.get("feed_in", []))
-            if feed_in_val is not None and incl_vat:
-                feed_in_val = feed_in_val * (1 + VAT_RATE)
-
+            price_val = _extract_chf_kwh(item.get("integrated"))
             if price_val is None:
                 continue
+            if incl_vat:
+                price_val = price_val * (1 + VAT_RATE)
+
+            feed_in_val = _extract_chf_kwh(item.get("feed_in"))
+            if feed_in_val is not None and incl_vat:
+                feed_in_val = feed_in_val * (1 + VAT_RATE)
 
             slots.append(
                 TariffSlot(
                     start=dt_util.as_local(start_ts),
                     end=dt_util.as_local(end_ts),
-                    price_chf_per_kwh=round(float(price_val), 4),
+                    price_chf_per_kwh=round(price_val, 4),
                     feed_in_chf_per_kwh=(
-                        round(float(feed_in_val), 4)
-                        if feed_in_val is not None
-                        else None
+                        round(feed_in_val, 4) if feed_in_val is not None else None
                     ),
                 )
             )
@@ -221,24 +230,32 @@ class EkzTariffsOAuthApi:
             resp.raise_for_status()
             data: dict[str, Any] = await resp.json()
 
-        # Parse the response — /customerTariffs returns all tariff types
-        # (integrated, regional_fees, etc.) in one response when no
-        # tariff_type filter is given.
+        # Parse the response — /v2/customerTariffs returns all tariff types
+        # (integrated, integrated_complete, regional_fees, feed_in, etc.) in one
+        # response when no tariff_type filter is given.
+        include_regional = bool(regional_fee and regional_fee != REGIONAL_FEE_NONE)
         slots: list[TariffSlot] = []
         for item in data.get("prices", []):
             start_ts = dt_util.parse_datetime(item["start_timestamp"])
             end_ts = dt_util.parse_datetime(item["end_timestamp"])
             if start_ts is None or end_ts is None:
                 continue
-            price_val = _extract_chf_kwh(item.get("integrated", []))
+
+            if include_regional:
+                price_val = _extract_chf_kwh(item.get("integrated_complete"))
+                if price_val is None:
+                    base_val = _extract_chf_kwh(item.get("integrated"))
+                    if base_val is not None:
+                        price_val = base_val + (
+                            _extract_chf_kwh(item.get("regional_fees")) or 0.0
+                        )
+            else:
+                price_val = _extract_chf_kwh(item.get("integrated"))
+
             if price_val is None:
                 continue
 
-            feed_in_val = _extract_chf_kwh(item.get("feed_in", []))
-
-            # Sum regional fees from the same response (no extra API call)
-            if regional_fee and regional_fee != REGIONAL_FEE_NONE:
-                price_val += _extract_chf_kwh(item.get("regional_fees", [])) or 0
+            feed_in_val = _extract_chf_kwh(item.get("feed_in"))
 
             if incl_vat:
                 price_val = price_val * (1 + VAT_RATE)
@@ -249,11 +266,9 @@ class EkzTariffsOAuthApi:
                 TariffSlot(
                     start=dt_util.as_local(start_ts),
                     end=dt_util.as_local(end_ts),
-                    price_chf_per_kwh=round(float(price_val), 4),
+                    price_chf_per_kwh=round(price_val, 4),
                     feed_in_chf_per_kwh=(
-                        round(float(feed_in_val), 4)
-                        if feed_in_val is not None
-                        else None
+                        round(feed_in_val, 4) if feed_in_val is not None else None
                     ),
                 )
             )
@@ -265,7 +280,7 @@ class EkzTariffsOAuthApi:
         self, ems_instance_id: str, redirect_uri: str
     ) -> dict[str, Any]:
         """Check EMS link status and get linking URL if needed."""
-        url = f"{API_BASE}{API_EMS_LINK_STATUS_PATH}"
+        url = f"{API_BASE}{API_EMS_LINK_PATH}"
         headers = await self._get_headers()
 
         params = {
@@ -298,9 +313,34 @@ class EkzTariffsOAuthApi:
         _LOGGER.debug("EMS link status response: %s", data)
         return data
 
+    async def unlink_ems(self, ems_instance_id: str) -> dict[str, Any]:
+        """Unlink an EMS instance via DELETE /v2/emsLink."""
+        url = f"{API_BASE}{API_EMS_LINK_PATH}"
+        headers = await self._get_headers()
+        params = {"ems_instance_id": ems_instance_id}
+
+        async with self._session.delete(
+            url, params=params, headers=headers, timeout=30
+        ) as resp:
+            if resp.status != 200:
+                error_text = await resp.text()
+                _LOGGER.warning(
+                    "EMS unlink failed with %s: %s",
+                    resp.status,
+                    error_text,
+                )
+                return {
+                    "error": True,
+                    "status": resp.status,
+                    "message": error_text,
+                }
+            data: dict[str, Any] = await resp.json()
+
+        return data
+
     async def fetch_ems_link_status(self) -> EMSLinkStatus:
         """Fetch EMS link status from authenticated API (simple check)."""
-        url = f"{API_BASE}{API_EMS_LINK_STATUS_PATH}"
+        url = f"{API_BASE}{API_EMS_LINK_PATH}"
         headers = await self._get_headers()
 
         async with self._session.get(url, headers=headers, timeout=30) as resp:
@@ -308,6 +348,6 @@ class EkzTariffsOAuthApi:
             data: dict[str, Any] = await resp.json()
 
         return EMSLinkStatus(
-            is_linked=data.get("is_linked", False),
+            is_linked=data.get("link_status") == "link_established",
             ems_instance_id=data.get("ems_instance_id"),
         )

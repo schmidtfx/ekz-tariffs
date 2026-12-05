@@ -4,11 +4,13 @@ import datetime as dt
 from unittest.mock import patch
 
 import pytest
-from custom_components.ekz_tariffs.api import EkzTariffsApi
+from custom_components.ekz_tariffs.api import (
+    EkzTariffsApi,
+    build_integrated_tariff_name,
+)
 from custom_components.ekz_tariffs.const import (
     API_BASE,
     API_TARIFFS_PATH,
-    INTEGRATED_PREFIX,
 )
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
@@ -81,14 +83,22 @@ def test_parse_slots_extracts_feed_in():
             {
                 "start_timestamp": base.isoformat(),
                 "end_timestamp": (base + dt.timedelta(minutes=15)).isoformat(),
-                "integrated": [{"unit": "CHF_kWh", "value": 0.25}],
-                "feed_in": [{"unit": "CHF_kWh", "value": 0.08}],
+                "integrated": {
+                    "tariff_name": "integrated_400D_directNE7",
+                    "energy": {"unit": "CHF/kWh", "value": 0.25},
+                },
+                "feed_in": {
+                    "tariff_name": "feed_in_spotmarket_HKN_preliminary",
+                    "energy": {"unit": "CHF/kWh", "value": 0.08},
+                },
             },
             {
                 "start_timestamp": (base + dt.timedelta(minutes=15)).isoformat(),
                 "end_timestamp": (base + dt.timedelta(minutes=30)).isoformat(),
-                "integrated": [{"unit": "CHF_kWh", "value": 0.26}],
-                "feed_in": [],
+                "integrated": {
+                    "tariff_name": "integrated_400D_directNE7",
+                    "energy": {"unit": "CHF/kWh", "value": 0.26},
+                },
             },
         ]
     }
@@ -109,8 +119,14 @@ def test_parse_slots_feed_in_with_vat():
             {
                 "start_timestamp": base.isoformat(),
                 "end_timestamp": (base + dt.timedelta(minutes=15)).isoformat(),
-                "integrated": [{"unit": "CHF_kWh", "value": 0.25}],
-                "feed_in": [{"unit": "CHF_kWh", "value": 0.10}],
+                "integrated": {
+                    "tariff_name": "integrated_400D_directNE7",
+                    "energy": {"unit": "CHF/kWh", "value": 0.25},
+                },
+                "feed_in": {
+                    "tariff_name": "feed_in_spotmarket_HKN_preliminary",
+                    "energy": {"unit": "CHF/kWh", "value": 0.10},
+                },
             }
         ]
     }
@@ -137,20 +153,29 @@ async def test_fetch_tariffs_keeps_feed_in_with_regional_fee(
                 {
                     "start_timestamp": base.isoformat(),
                     "end_timestamp": end.isoformat(),
-                    "regional_fees": [{"unit": "CHF_kWh", "value": 0.05}],
+                    "regional_fees": {
+                        "tariff_name": "regional_fees_lt500MWh_ZH",
+                        "energy": {"unit": "CHF/kWh", "value": 0.05},
+                    },
                 }
             ]
         },
     )
     aioclient_mock.get(
-        f"{url}?tariff_name={INTEGRATED_PREFIX}400D",
+        f"{url}?tariff_name={build_integrated_tariff_name('400D')}",
         json={
             "prices": [
                 {
                     "start_timestamp": base.isoformat(),
                     "end_timestamp": end.isoformat(),
-                    "integrated": [{"unit": "CHF_kWh", "value": 0.25}],
-                    "feed_in": [{"unit": "CHF_kWh", "value": 0.08}],
+                    "integrated": {
+                        "tariff_name": "integrated_400D_directNE7",
+                        "energy": {"unit": "CHF/kWh", "value": 0.25},
+                    },
+                    "feed_in": {
+                        "tariff_name": "feed_in_spotmarket_HKN_preliminary",
+                        "energy": {"unit": "CHF/kWh", "value": 0.08},
+                    },
                 }
             ]
         },
