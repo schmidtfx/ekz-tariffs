@@ -64,6 +64,7 @@
         "title": "EKZ Tarife Optionen konfigurieren",
         "description": "Einstellungen für Ihre Tarifintegration anpassen",
         "data": {
+          "tariff_name": "Tarifname",
           "include_vat": "MwSt. einbeziehen (8,1%)",
           "regional_fee": "Regionale Abgabe"
         }
