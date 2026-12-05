@@ -36,7 +36,23 @@ from .oauth_impl import EKZOAuth2Implementation
 
 _LOGGER = logging.getLogger(__name__)
 
-TARIFF_CHOICES = ["400D", "400F", "400ST", "400WP", "400L", "400LS", "16L", "16LS"]
+# 400D expires 2026-12-31 in the EKZ area and is replaced by regional clusters
+# 400D1-400D4 from 2027-01-01; 400D_E remains valid for EKZ Einsiedeln.
+TARIFF_CHOICES = [
+    "400D",
+    "400D1",
+    "400D2",
+    "400D3",
+    "400D4",
+    "400D_E",
+    "400F",
+    "400ST",
+    "400WP",
+    "400L",
+    "400LS",
+    "16L",
+    "16LS",
+]
 
 
 class OAuth2FlowHandler(
@@ -349,14 +365,17 @@ class EkzTariffsOptionsFlow(config_entries.OptionsFlow):
     ) -> FlowResult:
         """Manage the options."""
         if user_input is not None:
-            # Update the config entry
+            updated_data = {
+                **self.config_entry.data,
+                CONF_INCLUDE_VAT: user_input[CONF_INCLUDE_VAT],
+                CONF_REGIONAL_FEE: user_input[CONF_REGIONAL_FEE],
+            }
+            if CONF_TARIFF_NAME in user_input:
+                updated_data[CONF_TARIFF_NAME] = user_input[CONF_TARIFF_NAME]
+
             self.hass.config_entries.async_update_entry(
                 self.config_entry,
-                data={
-                    **self.config_entry.data,
-                    CONF_INCLUDE_VAT: user_input[CONF_INCLUDE_VAT],
-                    CONF_REGIONAL_FEE: user_input[CONF_REGIONAL_FEE],
-                },
+                data=updated_data,
             )
             # Reload the integration to apply changes
             await self.hass.config_entries.async_reload(self.config_entry.entry_id)
@@ -370,7 +389,7 @@ class EkzTariffsOptionsFlow(config_entries.OptionsFlow):
         )
 
         # OAuth path: checkbox (API returns the customer's actual fees)
-        # Public path: dropdown (user must select the right regional fee)
+        # Public path: dropdowns (user selects tariff/cluster and regional fee)
         if auth_type == AUTH_TYPE_OAUTH:
             regional_fee_default = bool(
                 current_regional_fee and current_regional_fee != REGIONAL_FEE_NONE
@@ -385,8 +404,14 @@ class EkzTariffsOptionsFlow(config_entries.OptionsFlow):
                 }
             )
         else:
+            current_tariff_name = self.config_entry.data.get(
+                CONF_TARIFF_NAME, DEFAULT_TARIFF_NAME
+            )
             schema = vol.Schema(
                 {
+                    vol.Required(CONF_TARIFF_NAME, default=current_tariff_name): vol.In(
+                        TARIFF_CHOICES
+                    ),
                     vol.Optional(CONF_INCLUDE_VAT, default=current_include_vat): bool,
                     vol.Optional(
                         CONF_REGIONAL_FEE, default=current_regional_fee

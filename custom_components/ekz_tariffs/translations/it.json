@@ -64,6 +64,7 @@
         "title": "Configura opzioni tariffe EKZ",
         "description": "Regola le impostazioni per la tua integrazione tariffaria",
         "data": {
+          "tariff_name": "Nome tariffa",
           "include_vat": "Includi IVA (8,1%)",
           "regional_fee": "Supplemento regionale"
         }

@@ -64,6 +64,7 @@
         "title": "Configure EKZ Tariffs Options",
         "description": "Adjust settings for your tariff integration",
         "data": {
+          "tariff_name": "Tariff Name",
           "include_vat": "Include VAT (8.1%)",
           "regional_fee": "Regional fee surcharge"
         }

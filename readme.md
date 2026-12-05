@@ -9,7 +9,7 @@ This is the EKZ tariffs API integration for Home Assistant.
 ## Features
 
 - **Two Authentication Methods:**
-  - **Public API**: Manually select your energy tariff (400D, 400F, 400ST, 400WP, 400L, 400LS, 16L, 16LS)
+  - **Public API**: Manually select your energy tariff (400D, 400D1–400D4, 400D_E, 400F, 400ST, 400WP, 400L, 400LS, 16L, 16LS)
   - **OAuth (NEW)**: Authenticate with your EKZ customer account to automatically retrieve your personalized tariffs
 - Refreshes latest energy prices every day at 6:30pm
 - Let's you customize all entities this integration provides (every entity has a unique ID)
@@ -49,7 +49,9 @@ Select this option if you want to manually choose your tariff plan. This doesn't
 
 | Name | Type | Default | Description |
 | :--- | :--- | :------ | :---------- |
-| `tariff_name` | `enum` | `400D` | 400D, 400F, 400ST, 400WP, 400L, 400LS, 16L, 16LS |
+| `tariff_name` | `enum` | `400D` | 400D (until 2026-12-31), 400D1–400D4 (2027 regional clusters in myEKZ), 400D_E (EKZ Einsiedeln), 400F, 400ST, 400WP, 400L, 400LS, 16L, 16LS |
+
+> **2027 400D regional clusters:** `400D` expires on 2026-12-31 in the EKZ service area and is replaced by four regional clusters (`400D1`–`400D4`, visible in the myEKZ portal; EKZ Einsiedeln continues using `400D_E`). Existing Public API users can switch their tariff in the integration options without removing the integration. OAuth users are switched automatically.
 
 #### 2. Customer Account (OAuth - Personalized Tariffs)
 Select this option to authenticate with your EKZ customer account and automatically retrieve your personalized tariff data.
