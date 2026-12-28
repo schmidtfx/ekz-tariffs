@@ -101,7 +101,7 @@ def test_parse_slots_extracts_feed_in():
     assert slots[1].feed_in_chf_per_kwh is None
 
 
-def test_parse_slots_feed_in_with_vat():
+def test_parse_slots_feed_in_excludes_vat():
     api = EkzTariffsApi(session=None)
     base = dt_util.as_local(dt.datetime(2025, 12, 28, 0, 0, 0))
     data = {
@@ -119,7 +119,69 @@ def test_parse_slots_feed_in_with_vat():
 
     from custom_components.ekz_tariffs.const import VAT_RATE
 
-    assert slots[0].feed_in_chf_per_kwh == round(0.10 * (1 + VAT_RATE), 4)
+    assert slots[0].price_chf_per_kwh == round(0.25 * (1 + VAT_RATE), 4)
+    assert slots[0].feed_in_chf_per_kwh == 0.10
+
+
+@pytest.mark.asyncio
+async def test_oauth_feed_in_excludes_vat_and_preserves_negative_and_zero(
+    hass: HomeAssistant, aioclient_mock
+):
+    from custom_components.ekz_tariffs.api import EkzTariffsOAuthApi
+    from custom_components.ekz_tariffs.const import (
+        API_CUSTOMER_TARIFFS_PATH,
+        VAT_RATE,
+    )
+
+    class _FakeOAuthSession:
+        def __init__(self) -> None:
+            self.token = {"access_token": "test-token"}
+
+        async def async_ensure_token_valid(self) -> None:
+            pass
+
+    base = dt_util.as_local(dt.datetime(2027, 4, 28, 12, 0, 0))
+    t1 = base + dt.timedelta(minutes=15)
+    t2 = base + dt.timedelta(minutes=30)
+    t3 = base + dt.timedelta(minutes=45)
+
+    aioclient_mock.get(
+        f"{API_BASE}{API_CUSTOMER_TARIFFS_PATH}",
+        json={
+            "prices": [
+                {
+                    "start_timestamp": base.isoformat(),
+                    "end_timestamp": t1.isoformat(),
+                    "integrated": [{"unit": "CHF_kWh", "value": 0.20}],
+                    "feed_in": [
+                        {"unit": "CHF_m", "value": 0.0},
+                        {"unit": "CHF_kWh", "value": -0.045},
+                    ],
+                },
+                {
+                    "start_timestamp": t1.isoformat(),
+                    "end_timestamp": t2.isoformat(),
+                    "integrated": [{"unit": "CHF_kWh", "value": 0.20}],
+                    "feed_in": [{"unit": "CHF_kWh", "value": 0.0}],
+                },
+                {
+                    "start_timestamp": t2.isoformat(),
+                    "end_timestamp": t3.isoformat(),
+                    "integrated": [{"unit": "CHF_kWh", "value": 0.20}],
+                    "feed_in": [{"unit": "CHF_m", "value": 0.0}],
+                },
+            ]
+        },
+    )
+
+    api = EkzTariffsOAuthApi(_FakeOAuthSession(), async_get_clientsession(hass))
+    slots = await api.fetch_customer_tariffs("ems-1", base, t3, incl_vat=True)
+
+    assert len(slots) == 3
+    assert slots[0].price_chf_per_kwh == round(0.20 * (1 + VAT_RATE), 4)
+    assert slots[0].feed_in_chf_per_kwh == -0.045
+    assert slots[1].feed_in_chf_per_kwh == 0.0
+    assert slots[2].feed_in_chf_per_kwh is None
 
 
 @pytest.mark.asyncio

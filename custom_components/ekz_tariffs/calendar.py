@@ -49,6 +49,9 @@ class EkzTariffsCalendar(CalendarEntity):
         )
         self._handle_coordinator_update()
 
+    async def async_will_remove_from_hass(self) -> None:
+        self._clear_scheduled_callbacks()
+
     def _clear_scheduled_callbacks(self) -> None:
         for unsub in self._unsubs:
             with contextlib.suppress(Exception):

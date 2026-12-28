@@ -145,6 +145,7 @@
         "name": "URL collegamento EMS",
         "state": {
           "link_required": "Collegamento richiesto",
+          "link_unavailable": "Collegamento non disponibile",
           "linked": "Collegato"
         }
       }

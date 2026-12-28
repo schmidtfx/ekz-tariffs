@@ -403,7 +403,9 @@ class EkzEmsLinkStatusSensor(BinarySensorEntity):
             return None
 
         result = self._coordinator.data
-        return not (result.get("error") or result.get("link_status") == "link_required")
+        return (
+            not result.get("error") and result.get("link_status") == "link_established"
+        )
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
@@ -468,10 +470,14 @@ class EkzEmsLinkingUrlSensor(SensorEntity):
             return None
 
         result = self._coordinator.data
-        if result.get("link_status") == "link_required":
+        status = result.get("link_status")
+        if status == "link_required":
             return "link_required"
-
-        return "linked"
+        if status == "link_unavailable":
+            return "link_unavailable"
+        if status == "link_established":
+            return "linked"
+        return None
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:

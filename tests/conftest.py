@@ -11,8 +11,16 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 
 @pytest.fixture(autouse=True)
-def auto_enable_custom_integrations(enable_custom_integrations):
+async def auto_enable_custom_integrations(
+    enable_custom_integrations, hass: HomeAssistant
+):
     yield
+    # Unload loaded entries before hass.async_stop() so entity-owned
+    # async_track_point_in_time timers are cancelled cleanly on HA 2026.12+.
+    for entry in list(hass.config_entries.async_entries(DOMAIN)):
+        if entry.state.recoverable or entry.state.name == "LOADED":
+            await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
 
 
 @pytest.fixture

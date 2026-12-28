@@ -75,6 +75,10 @@ class EkzInConsecutiveWindowSensor(BinarySensorEntity):
         self._schedule_next_boundary_update()
         self._handle_coordinator_update()
 
+    async def async_will_remove_from_hass(self) -> None:
+        self._clear_boundary_timer()
+        self._clear_midnight_timer()
+
     def _clear_boundary_timer(self) -> None:
         if self._unsub_update:
             with contextlib.suppress(Exception):

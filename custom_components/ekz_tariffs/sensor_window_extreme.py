@@ -55,6 +55,12 @@ class EkzWindowExtremeSensor(SensorEntity):
         self._schedule_midnight_update()
         self._handle_update()
 
+    async def async_will_remove_from_hass(self) -> None:
+        if self._unsub_midnight:
+            with contextlib.suppress(Exception):
+                self._unsub_midnight()
+            self._unsub_midnight = None
+
     def _schedule_midnight_update(self):
         if self._unsub_midnight:
             with contextlib.suppress(Exception):
