@@ -23,7 +23,8 @@ REGIONAL_FEE_CHOICES = [
 ]
 AUTH_TYPE_PUBLIC = "public"
 AUTH_TYPE_OAUTH = "oauth"
-DEFAULT_TARIFF_NAME = "400D"
+# 400D expires 2026-12-31 in the EKZ area; 400F is valid across all municipalities.
+DEFAULT_TARIFF_NAME = "400F"
 
 API_BASE = "https://api.tariffs.ekz.ch/v1"
 # API_BASE = "https://test-api.tariffs.ekz.ch/v1"

@@ -39,6 +39,10 @@ async def test_public_config_flow_accepts_400d_clusters(
     )
     assert result["type"] == FlowResultType.FORM
     assert result["step_id"] == "public_config"
+    tariff_key = next(
+        k for k in result["data_schema"].schema if k.schema == CONF_TARIFF_NAME
+    )
+    assert tariff_key.default() == "400F"
 
     with patch(
         "custom_components.ekz_tariffs.async_setup_entry",

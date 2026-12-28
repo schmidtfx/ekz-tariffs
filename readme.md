@@ -49,7 +49,7 @@ Select this option if you want to manually choose your tariff plan. This doesn't
 
 | Name | Type | Default | Description |
 | :--- | :--- | :------ | :---------- |
-| `tariff_name` | `enum` | `400D` | 400D (until 2026-12-31), 400D1–400D4 (2027 regional clusters in myEKZ), 400D_E (EKZ Einsiedeln), 400F, 400ST, 400WP, 400L, 400LS, 16L, 16LS |
+| `tariff_name` | `enum` | `400F` | 400D (until 2026-12-31), 400D1–400D4 (2027 regional clusters in myEKZ), 400D_E (EKZ Einsiedeln), 400F, 400ST, 400WP, 400L, 400LS, 16L, 16LS |
 
 > **2027 400D regional clusters:** `400D` expires on 2026-12-31 in the EKZ service area and is replaced by four regional clusters (`400D1`–`400D4`, visible in the myEKZ portal; EKZ Einsiedeln continues using `400D_E`). Existing Public API users can switch their tariff in the integration options without removing the integration. OAuth users are switched automatically.
 
