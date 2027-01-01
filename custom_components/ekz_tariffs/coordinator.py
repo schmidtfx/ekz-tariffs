@@ -16,7 +16,13 @@ from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
-from .api import EkzAuthError, EkzTariffsApi, EkzTariffsOAuthApi, TariffSlot
+from .api import (
+    EkzAuthError,
+    EkzEmsNotLinkedError,
+    EkzTariffsApi,
+    EkzTariffsOAuthApi,
+    TariffSlot,
+)
 from .const import DOMAIN, ISSUE_EMS_LINK_REQUIRED
 from .storage import slots_to_json
 
@@ -234,6 +240,13 @@ class EkzTariffsOAuthCoordinator(EkzTariffsBaseCoordinator):
             )
             await self._async_save_slots(slots)
             return slots
+        except EkzEmsNotLinkedError:
+            _LOGGER.warning(
+                "EMS not linked yet for instance %s. "
+                "Please complete EMS linking process. Tariff data unavailable until linked.",
+                self._ems_instance_id,
+            )
+            return []
         except EkzAuthError as err:
             raise ConfigEntryAuthFailed(
                 translation_domain=DOMAIN,
@@ -245,14 +258,6 @@ class EkzTariffsOAuthCoordinator(EkzTariffsBaseCoordinator):
                     translation_domain=DOMAIN,
                     translation_key="auth_expired",
                 ) from err
-            # 400 indicates the EMS instance is not linked yet.
-            if err.status == 400:
-                _LOGGER.warning(
-                    "EMS not linked yet for instance %s. "
-                    "Please complete EMS linking process. Tariff data unavailable until linked.",
-                    self._ems_instance_id,
-                )
-                return []
             raise UpdateFailed(
                 translation_domain=DOMAIN,
                 translation_key="customer_tariff_update_failed",

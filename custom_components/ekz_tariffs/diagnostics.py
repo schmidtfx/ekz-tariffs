@@ -48,6 +48,9 @@ async def async_get_config_entry_diagnostics(
     slots = coordinator.data or []
     diagnostics["coordinator"] = {
         "auth_type": runtime_data.auth_type,
+        "api_version": (
+            runtime_data.api.detected_version if runtime_data.api is not None else None
+        ),
         "tariff_name": runtime_data.tariff_name,
         "last_update_success": coordinator.last_update_success,
         "last_fetched": (

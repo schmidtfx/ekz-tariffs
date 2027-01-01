@@ -11,6 +11,7 @@ from custom_components.ekz_tariffs.api import (
     EkzAuthError,
     EkzTariffsApi,
     EkzTariffsOAuthApi,
+    build_integrated_tariff_name,
 )
 from custom_components.ekz_tariffs.binary_sensor import (
     EkzEmsLinkStatusSensor,
@@ -23,7 +24,7 @@ from custom_components.ekz_tariffs.button import (
 from custom_components.ekz_tariffs.const import (
     API_BASE,
     API_CUSTOMER_TARIFFS_PATH,
-    API_EMS_LINK_STATUS_PATH,
+    API_EMS_LINK_PATH,
     API_TARIFFS_PATH,
     AUTH_IMPL_PUBLIC_CLIENT,
     AUTH_TYPE_OAUTH,
@@ -35,7 +36,6 @@ from custom_components.ekz_tariffs.const import (
     CONF_REGIONAL_FEE,
     CONF_TARIFF_NAME,
     DOMAIN,
-    INTEGRATED_PREFIX,
     ISSUE_DEPRECATED_TARIFF_400D,
     ISSUE_EMS_LINK_REQUIRED,
     REGIONAL_FEE_NONE,
@@ -132,7 +132,7 @@ async def test_api_edge_cases_and_oauth_endpoints(
         },
     )
     aioclient_mock.get(
-        f"{url}?tariff_name={INTEGRATED_PREFIX}400F",
+        f"{url}?tariff_name={build_integrated_tariff_name('400F')}",
         json={
             "prices": [
                 {"start_timestamp": "bad", "end_timestamp": "bad", "integrated": []},
@@ -204,7 +204,7 @@ async def test_api_edge_cases_and_oauth_endpoints(
 
     # check_ems_link_status 200, 401, 500
     aioclient_mock.get(
-        f"{API_BASE}{API_EMS_LINK_STATUS_PATH}",
+        f"{API_BASE}{API_EMS_LINK_PATH}",
         json={"link_status": "link_established"},
     )
     assert (await oauth_api.check_ems_link_status("ems-1", "https://redir"))[
@@ -212,27 +212,27 @@ async def test_api_edge_cases_and_oauth_endpoints(
     ] == "link_established"
 
     aioclient_mock.clear_requests()
-    aioclient_mock.get(f"{API_BASE}{API_EMS_LINK_STATUS_PATH}", status=401)
+    aioclient_mock.get(f"{API_BASE}{API_EMS_LINK_PATH}", status=401)
     with pytest.raises(EkzAuthError):
         await oauth_api.check_ems_link_status("ems-1", "https://redir")
 
     aioclient_mock.clear_requests()
-    aioclient_mock.get(f"{API_BASE}{API_EMS_LINK_STATUS_PATH}", status=500)
+    aioclient_mock.get(f"{API_BASE}{API_EMS_LINK_PATH}", status=500)
     with pytest.raises(aiohttp.ClientResponseError):
         await oauth_api.check_ems_link_status("ems-1", "https://redir")
 
-    # fetch_ems_link_status 200 and 401
+    # fetch_ems_link_status 200 and 403
     aioclient_mock.clear_requests()
     aioclient_mock.get(
-        f"{API_BASE}{API_EMS_LINK_STATUS_PATH}",
-        json={"is_linked": True, "ems_instance_id": "ems-1"},
+        f"{API_BASE}{API_EMS_LINK_PATH}",
+        json={"link_status": "link_established", "ems_instance_id": "ems-1"},
     )
     status = await oauth_api.fetch_ems_link_status()
     assert status.is_linked is True
     assert status.ems_instance_id == "ems-1"
 
     aioclient_mock.clear_requests()
-    aioclient_mock.get(f"{API_BASE}{API_EMS_LINK_STATUS_PATH}", status=403)
+    aioclient_mock.get(f"{API_BASE}{API_EMS_LINK_PATH}", status=403)
     with pytest.raises(EkzAuthError):
         await oauth_api.fetch_ems_link_status()
 
@@ -274,12 +274,12 @@ async def test_coordinators_error_handling_and_repair_issues(
     oauth_api = EkzTariffsOAuthApi(_FakeOAuthSession(), async_get_clientsession(hass))
     ems_coord = EmsLinkStatusCoordinator(hass, oauth_api, "ems-1", config_entry=entry)
 
-    aioclient_mock.get(f"{API_BASE}{API_EMS_LINK_STATUS_PATH}", status=401)
+    aioclient_mock.get(f"{API_BASE}{API_EMS_LINK_PATH}", status=401)
     with pytest.raises(ConfigEntryAuthFailed):
         await ems_coord._async_update_data()
 
     aioclient_mock.clear_requests()
-    aioclient_mock.get(f"{API_BASE}{API_EMS_LINK_STATUS_PATH}", status=500)
+    aioclient_mock.get(f"{API_BASE}{API_EMS_LINK_PATH}", status=500)
     with pytest.raises(UpdateFailed):
         await ems_coord._async_update_data()
 

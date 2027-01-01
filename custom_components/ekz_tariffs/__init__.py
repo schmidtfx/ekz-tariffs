@@ -384,9 +384,44 @@ async def async_unload_entry(hass: HomeAssistant, entry: EkzTariffsConfigEntry) 
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: EkzTariffsConfigEntry) -> None:
-    """Clean up repair issues and cached storage when an entry is removed."""
+    """Clean up repair issues, cached storage, and EKZ EMS link when removed."""
     ir.async_delete_issue(
         hass, DOMAIN, f"{ISSUE_DEPRECATED_TARIFF_400D}_{entry.entry_id}"
     )
     ir.async_delete_issue(hass, DOMAIN, f"{ISSUE_EMS_LINK_REQUIRED}_{entry.entry_id}")
     await make_store(hass, entry.entry_id).async_remove()
+
+    if entry.data.get(CONF_AUTH_TYPE) != AUTH_TYPE_OAUTH:
+        return
+
+    ems_instance_id: str | None = entry.data.get(CONF_EMS_INSTANCE_ID)
+    if not ems_instance_id:
+        return
+
+    try:
+        public_client_id: str | None = entry.data.get(CONF_CLIENT_ID)
+        if public_client_id:
+            config_entry_oauth2_flow.async_register_implementation(
+                hass,
+                DOMAIN,
+                EKZOAuth2Implementation(
+                    hass,
+                    AUTH_IMPL_PUBLIC_CLIENT,
+                    public_client_id,
+                    "",
+                    OAUTH2_AUTHORIZE,
+                    OAUTH2_TOKEN,
+                ),
+            )
+        implementation = (
+            await config_entry_oauth2_flow.async_get_config_entry_implementation(
+                hass, entry
+            )
+        )
+        oauth_session = config_entry_oauth2_flow.OAuth2Session(
+            hass, entry, implementation
+        )
+        api = EkzTariffsOAuthApi(oauth_session, async_get_clientsession(hass))
+        await api.unlink_ems(ems_instance_id)
+    except Exception as err:
+        _LOGGER.warning("Could not unlink EMS instance %s: %s", ems_instance_id, err)

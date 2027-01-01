@@ -23,7 +23,7 @@ from custom_components.ekz_tariffs.config_flow import (
 )
 from custom_components.ekz_tariffs.const import (
     API_BASE,
-    API_EMS_LINK_STATUS_PATH,
+    API_EMS_LINK_PATH,
     AUTH_IMPL_PUBLIC_CLIENT,
     AUTH_TYPE_OAUTH,
     AUTH_TYPE_PUBLIC,
@@ -223,7 +223,7 @@ async def test_oauth_ems_linking_and_entry_creation(
     assert flow.logger.name == "custom_components.ekz_tariffs.config_flow"
 
     aioclient_mock.get(
-        re.compile(re.escape(f"{API_BASE}{API_EMS_LINK_STATUS_PATH}")),
+        re.compile(re.escape(f"{API_BASE}{API_EMS_LINK_PATH}")),
         json=linking_response,
     )
     result = await flow.async_oauth_create_entry(
