@@ -64,6 +64,7 @@
         "title": "Configurer les options des tarifs EKZ",
         "description": "Ajuster les paramètres de votre intégration tarifaire",
         "data": {
+          "tariff_name": "Nom du tarif",
           "include_vat": "Inclure la TVA (8,1%)",
           "regional_fee": "Redevance régionale"
         }
