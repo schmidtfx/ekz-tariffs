@@ -108,6 +108,7 @@ async def test_oauth_entry_diagnostics_redacts_secrets(
         await hass.async_block_till_done()
 
     diag = await async_get_config_entry_diagnostics(hass, entry)
+    assert diag["entry"]["data"]["auth_implementation"] == "**REDACTED**"
     assert diag["entry"]["data"]["token"] == "**REDACTED**"
     assert diag["entry"]["data"][CONF_ACCOUNT_ID] == "**REDACTED**"
     assert diag["entry"]["data"][CONF_EMS_INSTANCE_ID] == "**REDACTED**"
@@ -117,6 +118,32 @@ async def test_oauth_entry_diagnostics_redacts_secrets(
         == "**REDACTED**"
     )
     assert diag["ems_link_status"]["data"]["link_status"] == "link_required"
+
+
+@pytest.mark.asyncio
+async def test_ui_confidential_oauth_entry_redacts_auth_implementation(
+    hass_time_zone: HomeAssistant,
+) -> None:
+    """UI-created confidential credential IDs in auth_implementation are redacted."""
+    hass = hass_time_zone
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="EKZ Confidential Account",
+        data={
+            CONF_AUTH_TYPE: AUTH_TYPE_OAUTH,
+            CONF_EMS_INSTANCE_ID: "ems-conf-789",
+            "auth_implementation": "ekz_tariffs_ui-client-id-secret-xyz",
+            "token": {"access_token": "tok-conf"},
+        },
+        unique_id=f"{DOMAIN}_oauth_conf",
+    )
+    entry.add_to_hass(hass)
+
+    diag = await async_get_config_entry_diagnostics(hass, entry)
+    assert diag["entry"]["data"]["auth_implementation"] == "**REDACTED**"
+    assert diag["entry"]["data"]["token"] == "**REDACTED**"
+    assert diag["entry"]["data"][CONF_EMS_INSTANCE_ID] == "**REDACTED**"
+    assert "ui-client-id-secret-xyz" not in str(diag)
 
 
 @pytest.mark.asyncio

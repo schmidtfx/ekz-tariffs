@@ -257,6 +257,63 @@ async def test_oauth_ems_linking_and_entry_creation(
 
 
 @pytest.mark.asyncio
+async def test_oauth_setup_aborts_duplicate_legacy_entry_by_account_id(
+    hass: HomeAssistant,
+) -> None:
+    """Adding an account already configured under legacy ekz_tariffs_oauth aborts."""
+    legacy_entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="EKZ Customer Account",
+        data={
+            CONF_AUTH_TYPE: AUTH_TYPE_OAUTH,
+            CONF_EMS_INSTANCE_ID: "ems-legacy",
+            "token": {
+                "access_token": "legacy-tok",
+                "id_token": _make_jwt({"sub": "ekz-legacy-user"}),
+            },
+        },
+        unique_id=f"{DOMAIN}_oauth",
+    )
+    legacy_entry.add_to_hass(hass)
+
+    # 1. Early abort in async_oauth_create_entry before creating a new EMS link
+    flow = EkzTariffsConfigFlow()
+    flow.hass = hass
+    flow.context = {"source": config_entries.SOURCE_USER}
+    flow.flow_id = "dup-early"
+    result = await flow.async_oauth_create_entry(
+        {
+            "auth_implementation": AUTH_IMPL_PUBLIC_CLIENT,
+            "token": {
+                "access_token": "new-tok",
+                "id_token": _make_jwt({"sub": "ekz-legacy-user"}),
+            },
+        }
+    )
+    assert result["type"] == FlowResultType.ABORT
+    assert result["reason"] == "already_configured"
+
+    # 2. Guard in async_step_ems_linking_complete also aborts concurrent flows
+    flow2 = EkzTariffsConfigFlow()
+    flow2.hass = hass
+    flow2.context = {"source": config_entries.SOURCE_USER}
+    flow2.flow_id = "dup-late"
+    flow2.oauth_data = {
+        "auth_implementation": AUTH_IMPL_PUBLIC_CLIENT,
+        "token": {
+            "access_token": "new-tok",
+            "id_token": _make_jwt({"sub": "ekz-legacy-user"}),
+        },
+    }
+    flow2.ems_instance_id = "ems-new"
+    result2 = await flow2.async_step_ems_linking_complete(
+        {CONF_INCLUDE_VAT: False, CONF_REGIONAL_FEE: False}
+    )
+    assert result2["type"] == FlowResultType.ABORT
+    assert result2["reason"] == "already_configured"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "exc",
     [aiohttp.ClientError("timeout"), EkzAuthError("401"), RuntimeError("unexpected")],

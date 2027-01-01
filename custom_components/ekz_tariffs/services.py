@@ -69,17 +69,21 @@ def async_setup_services(hass: HomeAssistant) -> None:
                 translation_key="no_loaded_entries",
             )
 
+        failures: list[str] = []
         for entry in targets:
             coordinator = entry.runtime_data.coordinator
             await coordinator.async_request_refresh()
             if not coordinator.last_update_success:
-                raise HomeAssistantError(
-                    translation_domain=DOMAIN,
-                    translation_key="refresh_failed",
-                    translation_placeholders={
-                        "error": str(coordinator.last_exception or "Unknown error")
-                    },
+                failures.append(
+                    f"{entry.title} ({entry.entry_id}): "
+                    f"{coordinator.last_exception or 'Unknown error'}"
                 )
+        if failures:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="refresh_failed",
+                translation_placeholders={"error": "; ".join(failures)},
+            )
 
     async def _handle_check_ems_link_status(call: ServiceCall) -> None:
         entry_id: str | None = call.data.get(ATTR_ENTRY_ID)
@@ -104,19 +108,23 @@ def async_setup_services(hass: HomeAssistant) -> None:
                     translation_key="no_oauth_entries",
                 )
 
+        failures: list[str] = []
         for entry in targets:
             ems_coordinator = entry.runtime_data.ems_coordinator
             assert ems_coordinator is not None
             _LOGGER.debug("Checking EMS link status for %s", entry.entry_id)
             await ems_coordinator.async_request_refresh()
             if not ems_coordinator.last_update_success:
-                raise HomeAssistantError(
-                    translation_domain=DOMAIN,
-                    translation_key="ems_status_failed",
-                    translation_placeholders={
-                        "error": str(ems_coordinator.last_exception or "Unknown error")
-                    },
+                failures.append(
+                    f"{entry.title} ({entry.entry_id}): "
+                    f"{ems_coordinator.last_exception or 'Unknown error'}"
                 )
+        if failures:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="ems_status_failed",
+                translation_placeholders={"error": "; ".join(failures)},
+            )
 
     hass.services.async_register(
         DOMAIN,

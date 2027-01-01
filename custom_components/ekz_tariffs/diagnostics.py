@@ -12,6 +12,7 @@ from .coordinator import EkzTariffsConfigEntry, EkzTariffsRuntimeData
 from .storage import slots_to_json
 
 TO_REDACT: set[str] = {
+    "auth_implementation",
     "token",
     "access_token",
     "refresh_token",
