@@ -155,11 +155,14 @@ You can adjust settings at any time without removing the integration (preserving
 
 ### Diagnostics & Repair Issues
 
-- **Diagnostics**: Download a redacted diagnostics report (with OAuth tokens, client IDs, EMS instance IDs, and linking URLs redacted) from **Settings** → **Devices & services** → **EKZ Dynamic Tariffs** → ⋮ → **Download diagnostics**.
+- **Diagnostics**: Download a redacted diagnostics report (with OAuth tokens, account IDs, client IDs, EMS instance IDs, and linking URLs redacted) from **Settings** → **Devices & services** → **EKZ Dynamic Tariffs** → ⋮ → **Download diagnostics**.
 - **Repair Issues**:
   - Automatically alerts you under **Settings** → **System** → **Repairs** if a Public API entry is still configured with the expired `400D` tariff, and clears once switched to a 2027 regional cluster.
-  - Automatically alerts you with the linking URL when an OAuth entry requires EMS linking, and clears once linking is established.
+  - Automatically alerts you under **Settings** → **System** → **Repairs** when an OAuth entry requires EMS linking (directing you to the `linking_url` attribute of the EMS link status entity, keeping tokens out of diagnostics), and clears once linking is established.
 - **Automatic Reauthentication**: When an EKZ OAuth refresh token expires or is revoked, Home Assistant automatically prompts you to reauthenticate from the UI without losing entities or history.
+
+> [!NOTE]
+> **Upgrading from v0.8.0 or earlier (Entity ID change):** The 11 binary sensors (quantile hours, consecutive windows, `vat_included`, and `ems_link_status`) were moved from the `sensor` platform to the `binary_sensor` platform. On startup, the integration automatically transfers existing registry settings (enabled/disabled state, custom names, icons, areas, labels, aliases, and object IDs) to `binary_sensor.*` and removes the obsolete `sensor.*` entries. If you had automations, scripts, or dashboards referencing the old `sensor.*` entity IDs, update the prefix from `sensor.` to `binary_sensor.`.
 
 ### Raw Price Arrays & Sensor Attributes
 
@@ -309,7 +312,7 @@ series:
 
 ### EMS Linking Required (OAuth)
 
-- Open **Settings** → **System** → **Repairs** to follow the linking URL directly, or inspect the `linking_url` attribute on `binary_sensor.<device>_ems_link_status`. After approving in myEKZ, press **Check EMS link status**.
+- When **Settings** → **System** → **Repairs** reports that EMS linking is required, inspect the `linking_url` attribute on `binary_sensor.<device>_ems_link_status` (or `sensor.<device>_ems_linking_url`), open that URL to approve the link in myEKZ, and then press **Check EMS link status**.
 
 ### Debug Logging & Diagnostics
 

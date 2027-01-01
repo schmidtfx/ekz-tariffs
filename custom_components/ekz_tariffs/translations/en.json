@@ -93,7 +93,7 @@
         "data_description": {
           "include_vat": "Add Swiss VAT (8.1%) to consumption prices. Feed-in prices always exclude VAT.",
           "regional_fee": "Sum the regional fees returned by EKZ for your metering point into the displayed price.",
-          "client_id": "The public/PKCE OAuth Client ID provided by EKZ."
+          "client_id": "The public/PKCE OAuth Client ID provided by EKZ. Changing this redirects to EKZ to reauthorize."
         }
       }
     },
@@ -277,7 +277,7 @@
     },
     "ems_link_required": {
       "title": "EKZ EMS linking required",
-      "description": "Your Home Assistant instance must be linked to your EKZ metering point before personalized customer tariffs can be fetched. Open the [EKZ EMS linking page]({linking_url}) to approve the link, then press **Check EMS link status**."
+      "description": "Your Home Assistant instance must be linked to your EKZ metering point before personalized customer tariffs can be fetched. Open **Settings > Devices & services > EKZ Dynamic Tariffs**, check the `linking_url` attribute of the **EMS link status** (or **EMS linking URL**) entity to approve the link on the EKZ portal, then press **Check EMS link status**."
     }
   },
   "services": {

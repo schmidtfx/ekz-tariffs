@@ -73,6 +73,7 @@ class EkzTariffsCalendar(EkzTariffsEntity, CalendarEntity):
                     if self._tariff_name:
                         event_data["tariff_name"] = self._tariff_name
                     self.hass.bus.async_fire(EVENT_TYPE, event_data)
+                    self.async_write_ha_state()
 
                 return _cb
 

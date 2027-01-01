@@ -93,7 +93,7 @@
         "data_description": {
           "include_vat": "Aggiungi l'IVA svizzera (8,1%) ai prezzi di consumo. Le tariffe d'immissione escludono sempre l'IVA.",
           "regional_fee": "Somma i supplementi regionali restituiti da EKZ per il tuo punto di misura.",
-          "client_id": "Il Client ID OAuth pubblico/PKCE fornito da EKZ."
+          "client_id": "Il Client ID OAuth pubblico/PKCE fornito da EKZ. La modifica reindirizza a EKZ per riautorizzare."
         }
       }
     },
@@ -277,7 +277,7 @@
     },
     "ems_link_required": {
       "title": "Collegamento EMS EKZ richiesto",
-      "description": "La tua istanza di Home Assistant deve essere collegata al tuo punto di misura EKZ prima di poter recuperare le tariffe personalizzate. Apri la [pagina di collegamento EMS EKZ]({linking_url}) per approvare il collegamento, quindi premi **Verifica stato collegamento EMS**."
+      "description": "La tua istanza di Home Assistant deve essere collegata al tuo punto di misura EKZ prima di poter recuperare le tariffe personalizzate. Apri **Impostazioni > Dispositivi e servizi > EKZ Dynamic Tariffs**, controlla l'attributo `linking_url` dell'entità **Stato collegamento EMS** (o **URL collegamento EMS**) per approvare il collegamento sul portale EKZ, quindi premi **Verifica stato collegamento EMS**."
     }
   },
   "services": {

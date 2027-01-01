@@ -10,6 +10,7 @@ from custom_components.ekz_tariffs.const import (
     AUTH_IMPL_PUBLIC_CLIENT,
     AUTH_TYPE_OAUTH,
     AUTH_TYPE_PUBLIC,
+    CONF_ACCOUNT_ID,
     CONF_AUTH_TYPE,
     CONF_CLIENT_ID,
     CONF_EMS_INSTANCE_ID,
@@ -74,6 +75,7 @@ async def test_oauth_entry_diagnostics_redacts_secrets(
         title="EKZ Customer Account",
         data={
             CONF_AUTH_TYPE: AUTH_TYPE_OAUTH,
+            CONF_ACCOUNT_ID: "secret-account-sub",
             CONF_EMS_INSTANCE_ID: "secret-ems-id-123",
             CONF_CLIENT_ID: "secret-client-id",
             CONF_INCLUDE_VAT: False,
@@ -107,6 +109,7 @@ async def test_oauth_entry_diagnostics_redacts_secrets(
 
     diag = await async_get_config_entry_diagnostics(hass, entry)
     assert diag["entry"]["data"]["token"] == "**REDACTED**"
+    assert diag["entry"]["data"][CONF_ACCOUNT_ID] == "**REDACTED**"
     assert diag["entry"]["data"][CONF_EMS_INSTANCE_ID] == "**REDACTED**"
     assert diag["entry"]["data"][CONF_CLIENT_ID] == "**REDACTED**"
     assert (
@@ -114,3 +117,35 @@ async def test_oauth_entry_diagnostics_redacts_secrets(
         == "**REDACTED**"
     )
     assert diag["ems_link_status"]["data"]["link_status"] == "link_required"
+
+
+@pytest.mark.asyncio
+async def test_diagnostics_without_runtime_data(
+    hass_time_zone: HomeAssistant,
+) -> None:
+    """Diagnostics succeeds with redacted entry metadata when entry is unloaded."""
+    hass = hass_time_zone
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="EKZ Customer Account",
+        data={
+            CONF_AUTH_TYPE: AUTH_TYPE_OAUTH,
+            CONF_ACCOUNT_ID: "secret-account-sub",
+            CONF_EMS_INSTANCE_ID: "secret-ems-id-456",
+            CONF_CLIENT_ID: "secret-client-id",
+            "token": {"access_token": "tok-secret"},
+        },
+        unique_id=f"{DOMAIN}_oauth_secret-account-sub",
+    )
+    entry.add_to_hass(hass)
+
+    # Not yet set up -> runtime_data attribute is absent
+    diag = await async_get_config_entry_diagnostics(hass, entry)
+    assert diag["entry"]["entry_id"] == entry.entry_id
+    assert diag["entry"]["title"] == "EKZ Customer Account"
+    assert diag["entry"]["data"]["token"] == "**REDACTED**"
+    assert diag["entry"]["data"][CONF_ACCOUNT_ID] == "**REDACTED**"
+    assert diag["entry"]["data"][CONF_EMS_INSTANCE_ID] == "**REDACTED**"
+    assert diag["entry"]["data"][CONF_CLIENT_ID] == "**REDACTED**"
+    assert "coordinator" not in diag
+    assert "ems_link_status" not in diag

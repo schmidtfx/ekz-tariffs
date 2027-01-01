@@ -289,6 +289,45 @@ class EkzNextChangeSensor(EkzTariffsEntity, SensorEntity):
     ) -> None:
         super().__init__(coordinator, entry_id, tariff_name)
         self._attr_unique_id = f"{entry_id}_next_change"
+        self._unsub_boundary: Callable[[], None] | None = None
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        self._schedule_next_boundary_update()
+
+    async def async_will_remove_from_hass(self) -> None:
+        self._clear_boundary_timer()
+        await super().async_will_remove_from_hass()
+
+    def _clear_boundary_timer(self) -> None:
+        if self._unsub_boundary:
+            with contextlib.suppress(Exception):
+                self._unsub_boundary()
+            self._unsub_boundary = None
+
+    def _schedule_next_boundary_update(self) -> None:
+        """Schedule a state refresh at the next price boundary without re-fetching."""
+        self._clear_boundary_timer()
+        slots: list[TariffSlot] = self.coordinator.data or []
+        now = dt_util.now()
+
+        fused_slots = fuse_slots(slots)
+        next_boundary = _find_next_boundary(fused_slots, now)
+        if not next_boundary or next_boundary <= now:
+            return
+
+        async def _on_boundary(_now: dt.datetime) -> None:
+            self.async_write_ha_state()
+            self._schedule_next_boundary_update()
+
+        self._unsub_boundary = async_track_point_in_time(
+            self.hass, _on_boundary, next_boundary
+        )
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        self._schedule_next_boundary_update()
+        super()._handle_coordinator_update()
 
     @property
     def native_value(self) -> dt.datetime | None:

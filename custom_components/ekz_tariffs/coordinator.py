@@ -99,8 +99,7 @@ class EmsLinkStatusCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if self.config_entry is not None:
             issue_id = f"{ISSUE_EMS_LINK_REQUIRED}_{self.config_entry.entry_id}"
             status = result.get("link_status")
-            linking_url = result.get("linking_process_redirect_uri")
-            if status == "link_required" and linking_url:
+            if status == "link_required":
                 ir.async_create_issue(
                     self.hass,
                     DOMAIN,
@@ -108,7 +107,6 @@ class EmsLinkStatusCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     is_fixable=False,
                     severity=ir.IssueSeverity.WARNING,
                     translation_key=ISSUE_EMS_LINK_REQUIRED,
-                    translation_placeholders={"linking_url": str(linking_url)},
                 )
             elif status == "link_established":
                 ir.async_delete_issue(self.hass, DOMAIN, issue_id)

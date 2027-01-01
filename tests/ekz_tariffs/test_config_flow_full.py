@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import json
 import re
 from unittest.mock import patch
 
@@ -13,13 +15,19 @@ from custom_components.ekz_tariffs.application_credentials import (
     async_get_authorization_server,
     async_get_description_placeholders,
 )
-from custom_components.ekz_tariffs.config_flow import EkzTariffsConfigFlow
+from custom_components.ekz_tariffs.config_flow import (
+    EkzTariffsConfigFlow,
+    _decode_jwt_sub,
+    _entry_account_id,
+    _extract_oauth_account_id,
+)
 from custom_components.ekz_tariffs.const import (
     API_BASE,
     API_EMS_LINK_STATUS_PATH,
     AUTH_IMPL_PUBLIC_CLIENT,
     AUTH_TYPE_OAUTH,
     AUTH_TYPE_PUBLIC,
+    CONF_ACCOUNT_ID,
     CONF_AUTH_TYPE,
     CONF_CLIENT_ID,
     CONF_EMS_INSTANCE_ID,
@@ -44,6 +52,17 @@ from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.setup import async_setup_component
 from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+
+def _make_jwt(payload: dict[str, object]) -> str:
+    """Create an unsigned test JWT carrying the given JSON payload."""
+    header = (
+        base64.urlsafe_b64encode(json.dumps({"alg": "none"}).encode())
+        .decode()
+        .rstrip("=")
+    )
+    body = base64.urlsafe_b64encode(json.dumps(payload).encode()).decode().rstrip("=")
+    return f"{header}.{body}.sig"
 
 
 @pytest.mark.asyncio
@@ -210,7 +229,10 @@ async def test_oauth_ems_linking_and_entry_creation(
     result = await flow.async_oauth_create_entry(
         {
             "auth_implementation": AUTH_IMPL_PUBLIC_CLIENT,
-            "token": {"access_token": "tok"},
+            "token": {
+                "access_token": "tok",
+                "id_token": _make_jwt({"sub": "ekz-acct-initial"}),
+            },
         }
     )
 
@@ -228,6 +250,7 @@ async def test_oauth_ems_linking_and_entry_creation(
     )
     assert result["type"] == FlowResultType.CREATE_ENTRY
     assert result["data"][CONF_AUTH_TYPE] == AUTH_TYPE_OAUTH
+    assert result["data"][CONF_ACCOUNT_ID] == "ekz-acct-initial"
     assert result["data"][CONF_CLIENT_ID] == "pkce-client-1"
     assert result["data"][CONF_INCLUDE_VAT] is True
     assert result["data"][CONF_REGIONAL_FEE] is True
@@ -259,6 +282,48 @@ async def test_oauth_ems_linking_error_falls_through_to_complete(
 
 
 @pytest.mark.asyncio
+async def test_jwt_account_id_helpers() -> None:
+    """Exercise JWT `sub` extraction and entry account-ID fallback branches."""
+    assert _decode_jwt_sub(123) is None
+    assert _decode_jwt_sub("not-a-jwt") is None
+    assert _decode_jwt_sub("hdr.!!!invalid!!!.sig") is None
+    list_body = base64.urlsafe_b64encode(b"[1, 2]").decode().rstrip("=")
+    assert _decode_jwt_sub(f"hdr.{list_body}.sig") is None
+    assert _decode_jwt_sub(_make_jwt({"sub": "   "})) is None
+    assert _decode_jwt_sub(_make_jwt({"sub": "user-42"})) == "user-42"
+
+    assert _extract_oauth_account_id("not-a-mapping") is None
+    assert _extract_oauth_account_id({"access_token": "opaque"}) is None
+    assert (
+        _extract_oauth_account_id(
+            {
+                "id_token": _make_jwt({"sub": "id-sub"}),
+                "access_token": _make_jwt({"sub": "access-sub"}),
+            }
+        )
+        == "id-sub"
+    )
+    assert (
+        _extract_oauth_account_id({"access_token": _make_jwt({"sub": "access-sub"})})
+        == "access-sub"
+    )
+
+    e_data = MockConfigEntry(domain=DOMAIN, data={CONF_ACCOUNT_ID: "acct-1"})
+    assert _entry_account_id(e_data) == "acct-1"
+
+    e_tok = MockConfigEntry(
+        domain=DOMAIN, data={"token": {"id_token": _make_jwt({"sub": "acct-2"})}}
+    )
+    assert _entry_account_id(e_tok) == "acct-2"
+
+    e_uid = MockConfigEntry(domain=DOMAIN, data={}, unique_id=f"{DOMAIN}_oauth_acct-3")
+    assert _entry_account_id(e_uid) == "acct-3"
+
+    e_none = MockConfigEntry(domain=DOMAIN, data={}, unique_id=f"{DOMAIN}_oauth")
+    assert _entry_account_id(e_none) is None
+
+
+@pytest.mark.asyncio
 async def test_reauth_flow_public_pkce_client(
     hass: HomeAssistant, current_request_with_host
 ) -> None:
@@ -267,12 +332,13 @@ async def test_reauth_flow_public_pkce_client(
         title="EKZ Customer Account",
         data={
             CONF_AUTH_TYPE: AUTH_TYPE_OAUTH,
+            CONF_ACCOUNT_ID: "ekz-user-1",
             CONF_EMS_INSTANCE_ID: "ems-123",
             CONF_CLIENT_ID: "pkce-client",
             "auth_implementation": AUTH_IMPL_PUBLIC_CLIENT,
             "token": {"access_token": "old-token"},
         },
-        unique_id=f"{DOMAIN}_oauth",
+        unique_id=f"{DOMAIN}_oauth_ekz-user-1",
     )
     entry.add_to_hass(hass)
 
@@ -283,20 +349,62 @@ async def test_reauth_flow_public_pkce_client(
     result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
     assert result["type"] == FlowResultType.EXTERNAL_STEP
 
-    # Complete OAuth callback through async_oauth_create_entry
+    # Wrong account aborts and leaves existing tokens & ems_instance_id untouched
+    wrong_flow = EkzTariffsConfigFlow()
+    wrong_flow.hass = hass
+    wrong_flow.context = {
+        "source": config_entries.SOURCE_REAUTH,
+        "entry_id": entry.entry_id,
+    }
+    wrong_result = await wrong_flow.async_oauth_create_entry(
+        {
+            "auth_implementation": AUTH_IMPL_PUBLIC_CLIENT,
+            "token": {
+                "access_token": "other-token",
+                "id_token": _make_jwt({"sub": "ekz-user-2"}),
+            },
+        }
+    )
+    assert wrong_result["type"] == FlowResultType.ABORT
+    assert wrong_result["reason"] == "wrong_account"
+    assert entry.data["token"]["access_token"] == "old-token"
+    assert entry.data[CONF_EMS_INSTANCE_ID] == "ems-123"
+
+    # Missing subject when expected account ID is known also aborts
+    missing_sub_flow = EkzTariffsConfigFlow()
+    missing_sub_flow.hass = hass
+    missing_sub_flow.context = {
+        "source": config_entries.SOURCE_REAUTH,
+        "entry_id": entry.entry_id,
+    }
+    missing_sub_res = await missing_sub_flow.async_oauth_create_entry(
+        {
+            "auth_implementation": AUTH_IMPL_PUBLIC_CLIENT,
+            "token": {"access_token": "opaque-token"},
+        }
+    )
+    assert missing_sub_res["type"] == FlowResultType.ABORT
+    assert missing_sub_res["reason"] == "wrong_account"
+
+    # Matching account succeeds and updates tokens
     flow = EkzTariffsConfigFlow()
     flow.hass = hass
     flow.context = {"source": config_entries.SOURCE_REAUTH, "entry_id": entry.entry_id}
+    flow._public_client_id = "pkce-client"
     with patch.object(hass.config_entries, "async_reload", return_value=True):
         finish = await flow.async_oauth_create_entry(
             {
                 "auth_implementation": AUTH_IMPL_PUBLIC_CLIENT,
-                "token": {"access_token": "new-token"},
+                "token": {
+                    "access_token": "new-token",
+                    "id_token": _make_jwt({"sub": "ekz-user-1"}),
+                },
             }
         )
     assert finish["type"] == FlowResultType.ABORT
     assert finish["reason"] == "reauth_successful"
     assert entry.data["token"]["access_token"] == "new-token"
+    assert entry.data[CONF_ACCOUNT_ID] == "ekz-user-1"
 
 
 @pytest.mark.asyncio
@@ -410,19 +518,21 @@ async def test_reconfigure_flow_public_api(hass: HomeAssistant) -> None:
 
 @pytest.mark.asyncio
 async def test_reconfigure_flow_oauth_public_and_confidential(
-    hass: HomeAssistant,
+    hass: HomeAssistant, current_request_with_host
 ) -> None:
     pkce_entry = MockConfigEntry(
         domain=DOMAIN,
         title="EKZ Customer Account",
         data={
             CONF_AUTH_TYPE: AUTH_TYPE_OAUTH,
+            CONF_ACCOUNT_ID: "ekz-user-1",
             CONF_EMS_INSTANCE_ID: "ems-1",
             CONF_CLIENT_ID: "old-client",
             CONF_INCLUDE_VAT: False,
             CONF_REGIONAL_FEE: False,
+            "token": {"access_token": "old-tok"},
         },
-        unique_id=f"{DOMAIN}_oauth",
+        unique_id=f"{DOMAIN}_oauth_ekz-user-1",
     )
     pkce_entry.add_to_hass(hass)
 
@@ -442,20 +552,89 @@ async def test_reconfigure_flow_oauth_public_and_confidential(
     assert result["type"] == FlowResultType.FORM
     assert result["errors"] == {CONF_CLIENT_ID: "invalid_client_id"}
 
-    with patch.object(hass.config_entries, "async_reload", return_value=True):
-        result = await hass.config_entries.flow.async_configure(
-            result["flow_id"],
-            {
-                CONF_INCLUDE_VAT: True,
-                CONF_REGIONAL_FEE: True,
-                CONF_CLIENT_ID: " new-client ",
+    # Changing client_id redirects to OAuth authorization instead of saving stale tokens
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {
+            CONF_INCLUDE_VAT: True,
+            CONF_REGIONAL_FEE: True,
+            CONF_CLIENT_ID: " new-client ",
+        },
+    )
+    assert result["type"] == FlowResultType.EXTERNAL_STEP
+    assert pkce_entry.data[CONF_CLIENT_ID] == "old-client"
+    assert pkce_entry.data["token"]["access_token"] == "old-tok"
+
+    # Completing OAuth callback for reconfigure with wrong account aborts
+    wrong_reconf = EkzTariffsConfigFlow()
+    wrong_reconf.hass = hass
+    wrong_reconf.context = {
+        "source": config_entries.SOURCE_RECONFIGURE,
+        "entry_id": pkce_entry.entry_id,
+    }
+    wrong_reconf._public_client_id = "new-client"
+    wrong_reconf._reconfigure_updates = {
+        CONF_INCLUDE_VAT: True,
+        CONF_REGIONAL_FEE: True,
+        CONF_CLIENT_ID: "new-client",
+    }
+    wrong_res = await wrong_reconf.async_oauth_create_entry(
+        {
+            "auth_implementation": AUTH_IMPL_PUBLIC_CLIENT,
+            "token": {
+                "access_token": "wrong-tok",
+                "id_token": _make_jwt({"sub": "ekz-user-99"}),
             },
+        }
+    )
+    assert wrong_res["type"] == FlowResultType.ABORT
+    assert wrong_res["reason"] == "wrong_account"
+    assert pkce_entry.data[CONF_CLIENT_ID] == "old-client"
+
+    # Completing OAuth callback for reconfigure with matching account saves client_id & tokens
+    ok_reconf = EkzTariffsConfigFlow()
+    ok_reconf.hass = hass
+    ok_reconf.context = {
+        "source": config_entries.SOURCE_RECONFIGURE,
+        "entry_id": pkce_entry.entry_id,
+    }
+    ok_reconf._public_client_id = "new-client"
+    ok_reconf._reconfigure_updates = {
+        CONF_INCLUDE_VAT: True,
+        CONF_REGIONAL_FEE: True,
+        CONF_CLIENT_ID: "new-client",
+    }
+    with patch.object(hass.config_entries, "async_reload", return_value=True):
+        ok_res = await ok_reconf.async_oauth_create_entry(
+            {
+                "auth_implementation": AUTH_IMPL_PUBLIC_CLIENT,
+                "token": {
+                    "access_token": "new-tok",
+                    "id_token": _make_jwt({"sub": "ekz-user-1"}),
+                },
+            }
         )
-    assert result["type"] == FlowResultType.ABORT
-    assert result["reason"] == "reconfigure_successful"
+    assert ok_res["type"] == FlowResultType.ABORT
+    assert ok_res["reason"] == "reconfigure_successful"
     assert pkce_entry.data[CONF_CLIENT_ID] == "new-client"
+    assert pkce_entry.data["token"]["access_token"] == "new-tok"
     assert pkce_entry.data[CONF_INCLUDE_VAT] is True
     assert pkce_entry.data[CONF_REGIONAL_FEE] is True
+
+    # Unchanged client_id saves VAT/regional_fee directly without OAuth redirect
+    same_client = await pkce_entry.start_reconfigure_flow(hass)
+    with patch.object(hass.config_entries, "async_reload", return_value=True):
+        same_res = await hass.config_entries.flow.async_configure(
+            same_client["flow_id"],
+            {
+                CONF_INCLUDE_VAT: False,
+                CONF_REGIONAL_FEE: False,
+                CONF_CLIENT_ID: "new-client",
+            },
+        )
+    assert same_res["type"] == FlowResultType.ABORT
+    assert same_res["reason"] == "reconfigure_successful"
+    assert pkce_entry.data[CONF_INCLUDE_VAT] is False
 
     # Confidential OAuth entry (no client_id field)
     conf_entry = MockConfigEntry(

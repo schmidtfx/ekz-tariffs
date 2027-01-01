@@ -93,7 +93,7 @@
         "data_description": {
           "include_vat": "Schweizer MwSt. (8,1%) zu den Bezugspreisen addieren. Rückliefertarife sind immer exkl. MwSt.",
           "regional_fee": "Die von EKZ für Ihren Messpunkt gelieferten regionalen Abgaben zum angezeigten Preis addieren.",
-          "client_id": "Die von EKZ bereitgestellte öffentliche/PKCE OAuth-Client-ID."
+          "client_id": "Die von EKZ bereitgestellte öffentliche/PKCE OAuth-Client-ID. Eine Änderung leitet zur erneuten Autorisierung an EKZ weiter."
         }
       }
     },
@@ -277,7 +277,7 @@
     },
     "ems_link_required": {
       "title": "EKZ-EMS-Verknüpfung erforderlich",
-      "description": "Ihre Home Assistant-Instanz muss mit Ihrem EKZ-Messpunkt verknüpft werden, bevor personalisierte Kundentarife abgerufen werden können. Öffnen Sie die [EKZ-EMS-Verknüpfungsseite]({linking_url}), um die Verknüpfung zu bestätigen, und drücken Sie anschliessend **EMS-Verknüpfungsstatus prüfen**."
+      "description": "Ihre Home Assistant-Instanz muss mit Ihrem EKZ-Messpunkt verknüpft werden, bevor personalisierte Kundentarife abgerufen werden können. Öffnen Sie **Einstellungen > Geräte & Dienste > EKZ Dynamic Tariffs**, öffnen Sie die im Attribut `linking_url` der Entität **EMS-Verknüpfungsstatus** (oder **EMS-Verknüpfungs-URL**) angezeigte URL im EKZ-Portal, um die Verknüpfung zu bestätigen, und drücken Sie anschliessend **EMS-Verknüpfungsstatus prüfen**."
     }
   },
   "services": {

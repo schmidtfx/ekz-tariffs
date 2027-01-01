@@ -299,11 +299,13 @@ async def test_coordinators_error_handling_and_repair_issues(
         "check_ems_link_status",
         return_value={
             "link_status": "link_required",
-            "linking_process_redirect_uri": "https://ekz.ch/link",
+            "linking_process_redirect_uri": "https://ekz.ch/link?token=secret123",
         },
     ):
         await ems_coord._async_update_data()
-    assert issue_reg.async_get_issue(DOMAIN, issue_id) is not None
+    issue = issue_reg.async_get_issue(DOMAIN, issue_id)
+    assert issue is not None
+    assert not issue.translation_placeholders
 
     with patch.object(
         oauth_api,
@@ -810,3 +812,214 @@ async def test_statistics_rolling_window_and_quantile_edge_cases(
     res = rolling_window_extreme(day_prices, day_start, window_minutes=120, mode="min")
     assert res is not None
     assert res.avg == pytest.approx(0.20)
+
+
+@pytest.mark.asyncio
+async def test_legacy_binary_sensor_migration_on_upgrade(
+    hass_time_zone: HomeAssistant,
+) -> None:
+    """Upgrading from v0.8.0 migrates sensor.* binary sensors to binary_sensor.*."""
+    hass = hass_time_zone
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="EKZ 400F",
+        data={
+            CONF_AUTH_TYPE: AUTH_TYPE_PUBLIC,
+            CONF_TARIFF_NAME: "400F",
+            CONF_INCLUDE_VAT: True,
+            CONF_REGIONAL_FEE: REGIONAL_FEE_NONE,
+        },
+        unique_id=f"{DOMAIN}_public_400F",
+    )
+    entry.add_to_hass(hass)
+
+    ent_reg = er.async_get(hass)
+    # 1. Legacy enabled & user-customized quantile sensor previously registered under sensor.*
+    legacy_cheap = ent_reg.async_get_or_create(
+        "sensor",
+        DOMAIN,
+        f"{entry.entry_id}_cheapest_25_percent",
+        suggested_object_id="my_custom_cheap_hours",
+        config_entry=entry,
+        disabled_by=None,
+    )
+    ent_reg.async_update_entity(
+        legacy_cheap.entity_id,
+        name="My Cheap Hours",
+        icon="mdi:flash",
+        area_id="utility_room",
+        labels={"energy"},
+        aliases={"cheap power"},
+    )
+
+    # 2. Legacy disabled-by-integration window sensor under sensor.*
+    legacy_window = ent_reg.async_get_or_create(
+        "sensor",
+        DOMAIN,
+        f"{entry.entry_id}_in_cheapest_2h_window",
+        suggested_object_id="ekz_400f_in_cheapest_2h_window",
+        config_entry=entry,
+        disabled_by=er.RegistryEntryDisabler.INTEGRATION,
+    )
+
+    # 3. Legacy sensor where a binary_sensor entry already exists
+    legacy_vat = ent_reg.async_get_or_create(
+        "sensor",
+        DOMAIN,
+        f"{entry.entry_id}_vat_included",
+        suggested_object_id="ekz_400f_vat_included",
+        config_entry=entry,
+        disabled_by=None,
+    )
+    ent_reg.async_update_entity(legacy_vat.entity_id, name="Custom VAT Flag")
+    existing_vat = ent_reg.async_get_or_create(
+        "binary_sensor",
+        DOMAIN,
+        f"{entry.entry_id}_vat_included",
+        suggested_object_id="ekz_400f_vat_included",
+        config_entry=entry,
+        disabled_by=er.RegistryEntryDisabler.INTEGRATION,
+    )
+
+    # 4. Regular sensor (not a binary sensor) must remain untouched
+    legacy_price = ent_reg.async_get_or_create(
+        "sensor",
+        DOMAIN,
+        f"{entry.entry_id}_current_price",
+        suggested_object_id="ekz_400f_current_price",
+        config_entry=entry,
+    )
+
+    today = dt_util.as_local(dt_util.now()).date()
+    midnight = dt_util.start_of_local_day(
+        dt_util.as_local(dt.datetime.combine(today, dt.time.min))
+    )
+    slots = make_slots(midnight, [0.10 + (i % 4) * 0.05 for i in range(96)])
+
+    with patch(
+        "custom_components.ekz_tariffs.api.EkzTariffsApi.fetch_tariffs",
+        return_value=slots,
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    # Obsolete sensor.* entries were removed
+    assert ent_reg.async_get(legacy_cheap.entity_id) is None
+    assert ent_reg.async_get(legacy_window.entity_id) is None
+    assert ent_reg.async_get(legacy_vat.entity_id) is None
+
+    # True sensor entry remains intact
+    assert ent_reg.async_get(legacy_price.entity_id) is not None
+
+    # Migrated enabled quantile binary_sensor kept object_id, settings, and is active!
+    migrated_cheap_id = ent_reg.async_get_entity_id(
+        "binary_sensor", DOMAIN, f"{entry.entry_id}_cheapest_25_percent"
+    )
+    assert migrated_cheap_id == "binary_sensor.my_custom_cheap_hours"
+    migrated_cheap = ent_reg.async_get(migrated_cheap_id)
+    assert migrated_cheap is not None
+    assert migrated_cheap.disabled_by is None
+    assert migrated_cheap.name == "My Cheap Hours"
+    assert migrated_cheap.icon == "mdi:flash"
+    assert migrated_cheap.area_id == "utility_room"
+    assert migrated_cheap.labels == {"energy"}
+    assert migrated_cheap.aliases == {"cheap power"}
+    state = hass.states.get(migrated_cheap_id)
+    assert state is not None
+    assert state.state in ("on", "off")
+
+    # Migrated disabled window binary_sensor stayed disabled without leaving an orphan
+    migrated_win_id = ent_reg.async_get_entity_id(
+        "binary_sensor", DOMAIN, f"{entry.entry_id}_in_cheapest_2h_window"
+    )
+    assert migrated_win_id is not None
+    migrated_win = ent_reg.async_get(migrated_win_id)
+    assert migrated_win is not None
+    assert migrated_win.disabled_by == er.RegistryEntryDisabler.INTEGRATION
+
+    # Pre-existing binary_sensor target received legacy settings and enabled state
+    migrated_vat = ent_reg.async_get(existing_vat.entity_id)
+    assert migrated_vat is not None
+    assert migrated_vat.disabled_by is None
+    assert migrated_vat.name == "Custom VAT Flag"
+    vat_state = hass.states.get(existing_vat.entity_id)
+    assert vat_state is not None
+    assert vat_state.state == "on"
+
+
+@pytest.mark.asyncio
+async def test_next_change_sensor_updates_at_price_boundary_without_refetching(
+    hass_time_zone: HomeAssistant,
+) -> None:
+    """EkzNextChangeSensor updates on price boundary without fetching tariffs again."""
+    hass = hass_time_zone
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="EKZ 400D1",
+        data={
+            CONF_AUTH_TYPE: AUTH_TYPE_PUBLIC,
+            CONF_TARIFF_NAME: "400D1",
+            CONF_INCLUDE_VAT: False,
+            CONF_REGIONAL_FEE: REGIONAL_FEE_NONE,
+        },
+        unique_id=f"{DOMAIN}_public_400D1",
+    )
+    entry.add_to_hass(hass)
+
+    t0 = dt_util.as_local(dt.datetime(2026, 6, 15, 10, 0, 0))
+    t1 = t0 + dt.timedelta(hours=1)
+    t2 = t0 + dt.timedelta(hours=2)
+    current_time = t0 + dt.timedelta(minutes=30)
+
+    # Two distinct 1-hour blocks: 10:00-11:00 @ 0.20, 11:00-12:00 @ 0.35
+    slots = make_slots(t0, [0.20, 0.20, 0.20, 0.20, 0.35, 0.35, 0.35, 0.35])
+
+    with (
+        patch(
+            "custom_components.ekz_tariffs.api.EkzTariffsApi.fetch_tariffs",
+            return_value=slots,
+        ) as mock_fetch,
+        patch("homeassistant.util.dt.now", side_effect=lambda: current_time),
+        patch(
+            "custom_components.ekz_tariffs.sensor.dt_util.now",
+            side_effect=lambda: current_time,
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        assert mock_fetch.call_count == 1
+
+        ent_reg = er.async_get(hass)
+        next_change_id = ent_reg.async_get_entity_id(
+            "sensor", DOMAIN, f"{entry.entry_id}_next_change"
+        )
+        assert next_change_id is not None
+
+        initial = hass.states.get(next_change_id)
+        assert initial is not None
+        assert dt_util.parse_datetime(initial.state) == t1
+        assert initial.attributes["slot_start"] == t0.isoformat()
+        assert initial.attributes["slot_end"] == t1.isoformat()
+
+        # Advance past the 11:00 price boundary; timer updates state without refetching
+        current_time = t1 + dt.timedelta(seconds=1)
+        async_fire_time_changed(hass, t1 + dt.timedelta(seconds=1))
+        await hass.async_block_till_done()
+
+        assert mock_fetch.call_count == 1
+        updated = hass.states.get(next_change_id)
+        assert updated is not None
+        assert dt_util.parse_datetime(updated.state) == t2
+        assert updated.attributes["slot_start"] == t1.isoformat()
+        assert updated.attributes["slot_end"] == t2.isoformat()
+
+        # Triggering coordinator update with empty slots exercises no-boundary branch
+        entry.runtime_data.coordinator.async_set_updated_data([])
+        await hass.async_block_till_done()
+        empty_state = hass.states.get(next_change_id)
+        assert empty_state is not None
+        assert empty_state.state == "unknown"
+
+        # Unload cleanly cancels boundary timers
+        assert await hass.config_entries.async_unload(entry.entry_id)
+        await hass.async_block_till_done()

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import base64
 import datetime as dt
+import json
 import logging
 import uuid
 from collections.abc import Mapping
@@ -19,6 +21,7 @@ from .const import (
     AUTH_IMPL_PUBLIC_CLIENT,
     AUTH_TYPE_OAUTH,
     AUTH_TYPE_PUBLIC,
+    CONF_ACCOUNT_ID,
     CONF_AUTH_TYPE,
     CONF_CLIENT_ID,
     CONF_EMS_INSTANCE_ID,
@@ -60,6 +63,54 @@ TARIFF_CHOICES = [
 ]
 
 
+def _decode_jwt_sub(raw_token: Any) -> str | None:
+    """Extract the `sub` claim from a JWT string without signature verification."""
+    if not isinstance(raw_token, str):
+        return None
+    parts = raw_token.split(".")
+    if len(parts) != 3 or not parts[1]:
+        return None
+    payload_b64 = parts[1] + "=" * (-len(parts[1]) % 4)
+    try:
+        decoded = base64.urlsafe_b64decode(payload_b64.encode("ascii"))
+        claims = json.loads(decoded.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return None
+    if not isinstance(claims, dict):
+        return None
+    sub = claims.get("sub")
+    if isinstance(sub, str) and sub.strip():
+        return sub.strip()
+    return None
+
+
+def _extract_oauth_account_id(token: Any) -> str | None:
+    """Extract a stable account identifier (`sub`) from an OAuth token payload."""
+    if not isinstance(token, Mapping):
+        return None
+    for key in ("id_token", "access_token"):
+        sub = _decode_jwt_sub(token.get(key))
+        if sub is not None:
+            return sub
+    return None
+
+
+def _entry_account_id(entry: config_entries.ConfigEntry[Any]) -> str | None:
+    """Return the persisted or token-derived OAuth account ID for a config entry."""
+    account_id = entry.data.get(CONF_ACCOUNT_ID)
+    if isinstance(account_id, str) and account_id.strip():
+        return account_id.strip()
+    extracted = _extract_oauth_account_id(entry.data.get("token"))
+    if extracted is not None:
+        return extracted
+    prefix = f"{DOMAIN}_oauth_"
+    if entry.unique_id and entry.unique_id.startswith(prefix):
+        suffix = entry.unique_id.removeprefix(prefix)
+        if suffix:
+            return suffix
+    return None
+
+
 class _TempOAuthSession:
     """Minimal OAuth session wrapper used during config-flow EMS linking."""
 
@@ -85,6 +136,7 @@ class OAuth2FlowHandler(
         """Initialize the config flow handler."""
         super().__init__()
         self._public_client_id: str | None = None
+        self._reconfigure_updates: dict[str, Any] = {}
         self.oauth_data: dict[str, Any] = {}
         self.ems_instance_id: str = ""
         self.linking_url: str | None = None
@@ -401,14 +453,35 @@ class OAuth2FlowHandler(
                 CONF_INCLUDE_VAT: bool(user_input[CONF_INCLUDE_VAT]),
                 CONF_REGIONAL_FEE: bool(user_input[CONF_REGIONAL_FEE]),
             }
+            client_id_changed = False
             if CONF_CLIENT_ID in user_input:
                 client_id = str(user_input[CONF_CLIENT_ID]).strip()
                 if not client_id:
                     errors[CONF_CLIENT_ID] = "invalid_client_id"
                 else:
                     data_updates[CONF_CLIENT_ID] = client_id
+                    client_id_changed = client_id != reconfigure_entry.data.get(
+                        CONF_CLIENT_ID
+                    )
 
             if not errors:
+                if client_id_changed:
+                    self._reconfigure_updates = data_updates
+                    self._public_client_id = data_updates[CONF_CLIENT_ID]
+                    impl = EKZOAuth2Implementation(
+                        self.hass,
+                        AUTH_IMPL_PUBLIC_CLIENT,
+                        data_updates[CONF_CLIENT_ID],
+                        "",
+                        OAUTH2_AUTHORIZE,
+                        OAUTH2_TOKEN,
+                    )
+                    config_entry_oauth2_flow.async_register_implementation(
+                        self.hass, DOMAIN, impl
+                    )
+                    self.flow_impl = impl
+                    return await self.async_step_auth()
+
                 return self.async_update_reload_and_abort(
                     reconfigure_entry,
                     data_updates=data_updates,
@@ -422,14 +495,35 @@ class OAuth2FlowHandler(
         )
 
     async def async_oauth_create_entry(self, data: dict[str, Any]) -> ConfigFlowResult:
-        """Handle OAuth callback completion for initial setup and reauthentication."""
-        if self.source == config_entries.SOURCE_REAUTH:
-            reauth_entry = self._get_reauth_entry()
-            await self.async_set_unique_id(reauth_entry.unique_id or f"{DOMAIN}_oauth")
-            self._abort_if_unique_id_mismatch(reason="wrong_account")
+        """Handle OAuth callback completion for setup, reauth, and reconfigure."""
+        if self.source in (
+            config_entries.SOURCE_REAUTH,
+            config_entries.SOURCE_RECONFIGURE,
+        ):
+            target_entry = (
+                self._get_reauth_entry()
+                if self.source == config_entries.SOURCE_REAUTH
+                else self._get_reconfigure_entry()
+            )
+            new_account_id = _extract_oauth_account_id(data.get("token"))
+            expected_account_id = _entry_account_id(target_entry)
+            if expected_account_id is not None and (
+                new_account_id is None or new_account_id != expected_account_id
+            ):
+                return self.async_abort(reason="wrong_account")
+
+            data_updates: dict[str, Any] = {
+                **self._reconfigure_updates,
+                **data,
+            }
+            if new_account_id is not None:
+                data_updates[CONF_ACCOUNT_ID] = new_account_id
+            if self._public_client_id:
+                data_updates[CONF_CLIENT_ID] = self._public_client_id
+
             return self.async_update_reload_and_abort(
-                reauth_entry,
-                data_updates=data,
+                target_entry,
+                data_updates=data_updates,
             )
 
         self.oauth_data = data
@@ -504,7 +598,9 @@ class OAuth2FlowHandler(
                 step_id="ems_linking_complete", data_schema=schema
             )
 
-        await self.async_set_unique_id(f"{DOMAIN}_oauth")
+        account_id = _extract_oauth_account_id(self.oauth_data.get("token"))
+        unique_id = f"{DOMAIN}_oauth_{account_id}" if account_id else f"{DOMAIN}_oauth"
+        await self.async_set_unique_id(unique_id)
         self._abort_if_unique_id_configured()
 
         entry_data: dict[str, Any] = {
@@ -514,6 +610,8 @@ class OAuth2FlowHandler(
             CONF_REGIONAL_FEE: user_input.get(CONF_REGIONAL_FEE, REGIONAL_FEE_NONE),
             **self.oauth_data,
         }
+        if account_id is not None:
+            entry_data[CONF_ACCOUNT_ID] = account_id
         # Public-client flows must persist the client_id so the implementation
         # can be re-registered on Home Assistant restart (it's not stored in
         # Application Credentials, which requires a client_secret).

@@ -3,11 +3,13 @@ from __future__ import annotations
 import datetime as dt
 import logging
 
+from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryError, ConfigEntryNotReady
 from homeassistant.helpers import config_entry_oauth2_flow
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.event import (
@@ -58,6 +60,88 @@ _LOGGER = logging.getLogger(__name__)
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 RETRY_CHECK_INTERVAL = dt.timedelta(minutes=15)
+
+LEGACY_BINARY_SENSOR_SUFFIXES: tuple[str, ...] = (
+    "cheapest_25_percent",
+    "cheapest_10_percent",
+    "cheapest_50_percent",
+    "most_expensive_25_percent",
+    "most_expensive_10_percent",
+    "in_cheapest_2h_window",
+    "in_cheapest_4h_window",
+    "in_most_expensive_2h_window",
+    "in_most_expensive_4h_window",
+    "vat_included",
+    "ems_link_status",
+)
+
+
+def _async_migrate_legacy_binary_sensors(
+    hass: HomeAssistant, entry: EkzTariffsConfigEntry
+) -> None:
+    """Migrate binary sensor entities previously registered under the sensor domain.
+
+    Earlier versions added BinarySensorEntity classes inside sensor.py, which
+    registered them under ``sensor.*``. Transfer user settings (enabled state,
+    custom name, icon, area, labels, aliases, categories, hidden state, and
+    object ID) to ``binary_sensor.*`` before setting up platforms, then remove
+    the obsolete ``sensor.*`` registry entries so no orphans remain.
+    """
+    entity_registry = er.async_get(hass)
+    expected_unique_ids = {
+        f"{entry.entry_id}_{suffix}": suffix for suffix in LEGACY_BINARY_SENSOR_SUFFIXES
+    }
+
+    for reg_entry in list(
+        er.async_entries_for_config_entry(entity_registry, entry.entry_id)
+    ):
+        if (
+            reg_entry.domain != Platform.SENSOR
+            or reg_entry.platform != DOMAIN
+            or reg_entry.unique_id not in expected_unique_ids
+        ):
+            continue
+
+        suffix = expected_unique_ids[reg_entry.unique_id]
+        old_object_id = reg_entry.entity_id.split(".", 1)[1]
+        existing_entity_id = entity_registry.async_get_entity_id(
+            Platform.BINARY_SENSOR, DOMAIN, reg_entry.unique_id
+        )
+        if existing_entity_id is None:
+            new_entry = entity_registry.async_get_or_create(
+                Platform.BINARY_SENSOR,
+                DOMAIN,
+                reg_entry.unique_id,
+                suggested_object_id=old_object_id,
+                config_entry=entry,
+                device_id=reg_entry.device_id,
+                disabled_by=reg_entry.disabled_by,
+                hidden_by=reg_entry.hidden_by,
+                has_entity_name=True,
+                original_name=reg_entry.original_name,
+                translation_key=suffix,
+            )
+            target_entity_id = new_entry.entity_id
+        else:
+            target_entity_id = existing_entity_id
+
+        entity_registry.async_update_entity(
+            target_entity_id,
+            disabled_by=reg_entry.disabled_by,
+            hidden_by=reg_entry.hidden_by,
+            name=reg_entry.name,
+            icon=reg_entry.icon,
+            area_id=reg_entry.area_id,
+            labels=reg_entry.labels,
+            aliases=reg_entry.aliases,
+            categories=reg_entry.categories,
+        )
+        entity_registry.async_remove(reg_entry.entity_id)
+        _LOGGER.info(
+            "Migrated legacy entity %s to %s",
+            reg_entry.entity_id,
+            target_entity_id,
+        )
 
 
 def _needs_retry(
@@ -289,6 +373,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: EkzTariffsConfigEntry) -
         )
     )
 
+    _async_migrate_legacy_binary_sensors(hass, entry)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True
 

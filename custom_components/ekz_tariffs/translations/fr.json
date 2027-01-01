@@ -93,7 +93,7 @@
         "data_description": {
           "include_vat": "Ajouter la TVA suisse (8,1%) aux prix de consommation. Les tarifs de réinjection excluent toujours la TVA.",
           "regional_fee": "Additionner les redevances régionales renvoyées par EKZ pour votre point de mesure.",
-          "client_id": "Le Client ID OAuth public/PKCE fourni par EKZ."
+          "client_id": "Le Client ID OAuth public/PKCE fourni par EKZ. Sa modification redirige vers EKZ pour réautoriser."
         }
       }
     },
@@ -277,7 +277,7 @@
     },
     "ems_link_required": {
       "title": "Liaison EMS EKZ requise",
-      "description": "Votre instance Home Assistant doit être liée à votre point de mesure EKZ avant de pouvoir récupérer les tarifs clients personnalisés. Ouvrez la [page de liaison EMS EKZ]({linking_url}) pour approuver la liaison, puis appuyez sur **Vérifier le statut de liaison EMS**."
+      "description": "Votre instance Home Assistant doit être liée à votre point de mesure EKZ avant de pouvoir récupérer les tarifs clients personnalisés. Ouvrez **Paramètres > Appareils et services > EKZ Dynamic Tariffs**, consultez l'attribut `linking_url` de l'entité **Statut de liaison EMS** (ou **URL de liaison EMS**) pour approuver la liaison sur le portail EKZ, puis appuyez sur **Vérifier le statut de liaison EMS**."
     }
   },
   "services": {
