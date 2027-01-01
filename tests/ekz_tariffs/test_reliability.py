@@ -9,7 +9,8 @@ from custom_components.ekz_tariffs import _needs_retry
 from custom_components.ekz_tariffs.api import EkzTariffsOAuthApi
 from custom_components.ekz_tariffs.binary_sensor import EkzEmsLinkStatusSensor
 from custom_components.ekz_tariffs.const import (
-    API_BASE,
+    API_BASE_V1,
+    API_BASE_V2,
     API_CUSTOMER_TARIFFS_PATH,
     CONF_TARIFF_NAME,
     DOMAIN,
@@ -40,9 +41,30 @@ class _FakeOAuthSession:
 
 
 @pytest.mark.asyncio
-async def test_oauth_coordinator_400_returns_empty(hass: HomeAssistant, aioclient_mock):
+async def test_oauth_coordinator_v2_403_returns_empty(
+    hass: HomeAssistant, aioclient_mock
+):
     aioclient_mock.get(
-        f"{API_BASE}{API_CUSTOMER_TARIFFS_PATH}",
+        f"{API_BASE_V2}{API_CUSTOMER_TARIFFS_PATH}",
+        status=403,
+        json={"error": "EMS not linked."},
+    )
+    api = EkzTariffsOAuthApi(_FakeOAuthSession(), async_get_clientsession(hass))
+    coordinator = EkzTariffsOAuthCoordinator(
+        hass, api, make_store(hass, "entry-403"), "ems-1"
+    )
+
+    assert await coordinator._async_update_data() == []
+    assert api.detected_version == "v2"
+
+
+@pytest.mark.asyncio
+async def test_oauth_coordinator_v1_400_returns_empty(
+    hass: HomeAssistant, aioclient_mock
+):
+    aioclient_mock.get(f"{API_BASE_V2}{API_CUSTOMER_TARIFFS_PATH}", status=404)
+    aioclient_mock.get(
+        f"{API_BASE_V1}{API_CUSTOMER_TARIFFS_PATH}",
         status=400,
         json={"error": "EMS not linked."},
     )
@@ -52,21 +74,21 @@ async def test_oauth_coordinator_400_returns_empty(hass: HomeAssistant, aioclien
     )
 
     assert await coordinator._async_update_data() == []
+    assert api.detected_version == "v1"
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("status", [401, 403])
-async def test_oauth_coordinator_auth_errors_raise_config_entry_auth_failed(
-    hass: HomeAssistant, aioclient_mock, status: int
+async def test_oauth_coordinator_v2_401_raises_config_entry_auth_failed(
+    hass: HomeAssistant, aioclient_mock
 ):
     aioclient_mock.get(
-        f"{API_BASE}{API_CUSTOMER_TARIFFS_PATH}",
-        status=status,
+        f"{API_BASE_V2}{API_CUSTOMER_TARIFFS_PATH}",
+        status=401,
         json={"error": "Unauthorized."},
     )
     api = EkzTariffsOAuthApi(_FakeOAuthSession(), async_get_clientsession(hass))
     coordinator = EkzTariffsOAuthCoordinator(
-        hass, api, make_store(hass, f"entry-{status}"), "ems-1"
+        hass, api, make_store(hass, "entry-v2-401"), "ems-1"
     )
 
     with pytest.raises(ConfigEntryAuthFailed):
@@ -74,12 +96,32 @@ async def test_oauth_coordinator_auth_errors_raise_config_entry_auth_failed(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("status", [429, 500, 503])
+@pytest.mark.parametrize("status", [401, 403])
+async def test_oauth_coordinator_v1_auth_errors_raise_config_entry_auth_failed(
+    hass: HomeAssistant, aioclient_mock, status: int
+):
+    aioclient_mock.get(f"{API_BASE_V2}{API_CUSTOMER_TARIFFS_PATH}", status=404)
+    aioclient_mock.get(
+        f"{API_BASE_V1}{API_CUSTOMER_TARIFFS_PATH}",
+        status=status,
+        json={"error": "Unauthorized."},
+    )
+    api = EkzTariffsOAuthApi(_FakeOAuthSession(), async_get_clientsession(hass))
+    coordinator = EkzTariffsOAuthCoordinator(
+        hass, api, make_store(hass, f"entry-v1-{status}"), "ems-1"
+    )
+
+    with pytest.raises(ConfigEntryAuthFailed):
+        await coordinator._async_update_data()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [400, 429, 500, 503])
 async def test_oauth_coordinator_transient_errors_raise_update_failed(
     hass: HomeAssistant, aioclient_mock, status: int
 ):
     aioclient_mock.get(
-        f"{API_BASE}{API_CUSTOMER_TARIFFS_PATH}",
+        f"{API_BASE_V2}{API_CUSTOMER_TARIFFS_PATH}",
         status=status,
         json={"error": "Transient error."},
     )

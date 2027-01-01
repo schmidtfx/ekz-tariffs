@@ -4,7 +4,10 @@ import datetime as dt
 from unittest.mock import patch
 
 import pytest
-from custom_components.ekz_tariffs.api import EkzTariffsApi
+from custom_components.ekz_tariffs.api import (
+    EkzTariffsApi,
+    build_integrated_tariff_name,
+)
 from custom_components.ekz_tariffs.const import (
     API_BASE,
     API_TARIFFS_PATH,
@@ -16,7 +19,6 @@ from custom_components.ekz_tariffs.const import (
     CONF_REGIONAL_FEE,
     CONF_TARIFF_NAME,
     DOMAIN,
-    INTEGRATED_PREFIX,
     REGIONAL_FEE_NONE,
 )
 from homeassistant.core import HomeAssistant
@@ -77,15 +79,19 @@ async def test_fetch_tariffs_uses_integrated_cluster_name(
     end = base + dt.timedelta(minutes=15)
     url = f"{API_BASE}{API_TARIFFS_PATH}"
 
+    integrated_name = build_integrated_tariff_name(tariff)
     aioclient_mock.get(
-        f"{url}?tariff_name={INTEGRATED_PREFIX}{tariff}",
+        f"{url}?tariff_name={integrated_name}",
         json={
             "publication_timestamp": "2026-12-31T18:00:00+01:00",
             "prices": [
                 {
                     "start_timestamp": base.isoformat(),
                     "end_timestamp": end.isoformat(),
-                    "integrated": [{"unit": "CHF_kWh", "value": 0.2134}],
+                    "integrated": {
+                        "tariff_name": integrated_name,
+                        "energy": {"unit": "CHF/kWh", "value": 0.2134},
+                    },
                 }
             ],
         },

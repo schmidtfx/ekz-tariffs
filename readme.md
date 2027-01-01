@@ -294,7 +294,7 @@ series:
 
 ### Entities Show `unavailable`
 
-- Verify your Home Assistant instance can reach `https://api.tariffs.ekz.ch/v1/tariffs`.
+- Verify your Home Assistant instance can reach `https://api.tariffs.ekz.ch/v2/tariffs` (or `/v1/tariffs`, used automatically as fallback until EKZ API v2 is enabled).
 - If EKZ's API experiences a temporary outage, the integration retries automatically every 15 minutes and recovers once EKZ responds again.
 - You can also press the **Refresh tariffs** button or run the `ekz_tariffs.refresh` action to retry immediately.
 

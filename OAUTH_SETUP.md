@@ -116,12 +116,12 @@ The integration uses the **OAuth 2.0 Authorization Code Flow** as specified by E
 │                 │                                    │                  │
 │   Home Assistant│     6. Check EMS link status      │   EKZ Tariffs    │
 │   w/ Tokens     ├──────────────────────────────────>│      API         │
-│                 │     GET /v1/emsLinkStatus          │                  │
+│                 │     GET /v2/emsLink (fallback v1)  │                  │
 │                 │     Bearer <access_token>          │                  │
 │                 │                                    │                  │
 │                 │     7. Response: link_required     │                  │
 │                 │<──────────────────────────────────┤                  │
-│                 │     or linked                      │                  │
+│                 │     or link_established            │                  │
 │                 │                                    │                  │
 │                 │                                    │                  │
 │   (If link      │ 8. User completes EMS linking     │                  │
@@ -129,7 +129,7 @@ The integration uses the **OAuth 2.0 Authorization Code Flow** as specified by E
 │                 │                                    │                  │
 │                 │     9. Fetch customer tariffs      │                  │
 │                 ├──────────────────────────────────>│                  │
-│                 │     GET /v1/customerTariffs        │                  │
+│                 │     GET /v2/customerTariffs (or v1)│                  │
 │                 │     Bearer <access_token>          │                  │
 │                 │                                    │                  │
 │                 │     10. Customer tariffs data      │                  │
@@ -156,9 +156,9 @@ to the authorization redirect in step 1. See
    - Exchanges authorization code for tokens
    - Refreshes expired access tokens
 
-3. **Protected API Endpoints**
-   - `/v1/emsLinkStatus` - Check EMS linking status
-   - `/v1/customerTariffs` - Retrieve customer-specific tariffs
+3. **Protected API Endpoints (v2 with automatic v1 fallback)**
+   - `/v2/emsLink` (fallback: `/v1/emsLinkStatus`) - Check EMS linking status (`GET`) and unlink EMS on v2 (`DELETE`)
+   - `/v2/customerTariffs` (fallback: `/v1/customerTariffs`) - Retrieve customer-specific tariffs
 
 ## Step-by-Step Setup Guide
 
@@ -373,14 +373,17 @@ OAUTH2_SCOPES = ["openid", "offline_access"]
 
 ### API Endpoints Used
 
-#### 1. Check EMS Link Status
+The integration targets **EKZ API v2** first and automatically falls back to **EKZ API v1** whenever a `/v2` endpoint returns `404`/`410`/`501`, re-probing v2 periodically so the transition happens automatically once EKZ enables v2 in production.
+
+#### 1. Check / Unlink EMS Link
 ```http
-GET https://api.tariffs.ekz.ch/v1/emsLinkStatus
+GET https://api.tariffs.ekz.ch/v2/emsLink        # fallback: GET /v1/emsLinkStatus
+DELETE https://api.tariffs.ekz.ch/v2/emsLink     # v2 only (best-effort on entry removal)
 Authorization: Bearer <access_token>
 
 Query Parameters:
   - ems_instance_id: Unique identifier for your Home Assistant instance
-  - redirect_uri: Where to redirect after linking
+  - redirect_uri: Where to redirect after linking (GET only)
 ```
 
 **Response when linking required:**
@@ -394,30 +397,39 @@ Query Parameters:
 **Response when linked:**
 ```json
 {
-  "link_status": "linked"
+  "link_status": "link_established"
 }
 ```
 
 #### 2. Get Customer Tariffs
 ```http
-GET https://api.tariffs.ekz.ch/v1/customerTariffs
+GET https://api.tariffs.ekz.ch/v2/customerTariffs   # fallback: GET /v1/customerTariffs
 Authorization: Bearer <access_token>
 ```
 
-**Response:**
+**Response (v2 format; v1 array format is also supported automatically):**
 ```json
 {
-  "tariffs": [
+  "publication_timestamp": "2027-04-03T17:59:04+02:00",
+  "prices": [
     {
-      "tariff_type": "energy",
-      "tariff_name": "400D",
-      "start_timestamp": "2026-02-13T00:00:00+01:00",
-      "end_timestamp": "2026-02-13T00:15:00+01:00",
-      "price": {
-        "chf_per_kwh": 0.2345
+      "start_timestamp": "2027-04-04T00:00:00+02:00",
+      "end_timestamp": "2027-04-04T00:15:00+02:00",
+      "integrated": {
+        "tariff_name": "integrated_400D1_directNE7",
+        "base": { "unit": "CHF/m", "value": 8.0 },
+        "energy": { "unit": "CHF/kWh", "value": 0.21209 }
+      },
+      "integrated_complete": {
+        "tariff_name": "integrated_complete_400D1_directNE7_lt500MWh_ZH",
+        "base": { "unit": "CHF/m", "value": 8.0 },
+        "energy": { "unit": "CHF/kWh", "value": 0.21369 }
+      },
+      "feed_in": {
+        "tariff_name": "feed_in_spotmarket_HKN_preliminary",
+        "energy": { "unit": "CHF/kWh", "value": 0.06234 }
       }
-    },
-    // ... more tariff entries
+    }
   ]
 }
 ```
@@ -527,7 +539,8 @@ To test the OAuth flow without affecting your production setup:
    OAUTH2_TOKEN = (
        "https://login-test.ekz.ch/auth/realms/myEKZ/protocol/openid-connect/token"
    )
-   API_BASE = "https://test-api.tariffs.ekz.ch/v1"
+   API_BASE_V1 = "https://test-api.tariffs.ekz.ch/v1"
+   API_BASE_V2 = "https://test-api.tariffs.ekz.ch/v2"
    ```
 
 2. Request test credentials from EKZ
@@ -544,11 +557,11 @@ To test the OAuth flow without affecting your production setup:
 
 ### Protected API Endpoints
 
-| Endpoint | Purpose | Auth Required |
-|----------|---------|---------------|
-| `/v1/tariffs` | Public tariffs (no auth) | ❌ No |
-| `/v1/emsLinkStatus` | Check EMS link status | ✅ OAuth |
-| `/v1/customerTariffs` | Customer-specific tariffs | ✅ OAuth |
+| Endpoint (v2 / v1 fallback) | Purpose | Auth Required |
+|-----------------------------|---------|---------------|
+| `/v2/tariffs` / `/v1/tariffs` | Public tariffs (no auth) | ❌ No |
+| `/v2/emsLink` / `/v1/emsLinkStatus` | Check EMS link status (`GET`) / unlink EMS (`DELETE`, v2 only) | ✅ OAuth |
+| `/v2/customerTariffs` / `/v1/customerTariffs` | Customer-specific tariffs | ✅ OAuth |
 
 ### OAuth Parameters
 

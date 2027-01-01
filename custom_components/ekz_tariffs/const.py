@@ -35,10 +35,14 @@ AUTH_TYPE_OAUTH = "oauth"
 DEFAULT_TARIFF_NAME = "400F"
 DEPRECATED_TARIFF_400D = "400D"
 
-API_BASE = "https://api.tariffs.ekz.ch/v1"
-# API_BASE = "https://test-api.tariffs.ekz.ch/v1"
+API_BASE_V1 = "https://api.tariffs.ekz.ch/v1"
+API_BASE_V2 = "https://api.tariffs.ekz.ch/v2"
+# API_BASE_V1 = "https://test-api.tariffs.ekz.ch/v1"
+# API_BASE_V2 = "https://test-api.tariffs.ekz.ch/v2"
+API_BASE = API_BASE_V2
 API_TARIFFS_PATH = "/tariffs"
 API_CUSTOMER_TARIFFS_PATH = "/customerTariffs"
+API_EMS_LINK_PATH = "/emsLink"
 API_EMS_LINK_STATUS_PATH = "/emsLinkStatus"
 
 # OAuth2 Configuration
@@ -49,6 +53,8 @@ OAUTH2_TOKEN = "https://login.ekz.ch/auth/realms/myEKZ/protocol/openid-connect/t
 OAUTH2_SCOPES = ["openid", "offline_access"]
 
 INTEGRATED_PREFIX = "integrated_"
+METERING_DIRECT_NE7 = "directNE7"
+METERING_INDIRECT_NE5 = "indirectNE5"
 
 FETCH_HOUR = 18
 FETCH_MINUTE = 30
