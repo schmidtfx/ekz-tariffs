@@ -494,6 +494,15 @@ class OAuth2FlowHandler(
             errors=errors,
         )
 
+    def _has_configured_oauth_account(self, account_id: str | None) -> bool:
+        """Return True if an existing entry already belongs to this OAuth account."""
+        if account_id is None:
+            return False
+        return any(
+            _entry_account_id(existing) == account_id
+            for existing in self._async_current_entries()
+        )
+
     async def async_oauth_create_entry(self, data: dict[str, Any]) -> ConfigFlowResult:
         """Handle OAuth callback completion for setup, reauth, and reconfigure."""
         if self.source in (
@@ -525,6 +534,10 @@ class OAuth2FlowHandler(
                 target_entry,
                 data_updates=data_updates,
             )
+
+        account_id = _extract_oauth_account_id(data.get("token"))
+        if self._has_configured_oauth_account(account_id):
+            return self.async_abort(reason="already_configured")
 
         self.oauth_data = data
         self.ems_instance_id = str(uuid.uuid4())
@@ -599,6 +612,8 @@ class OAuth2FlowHandler(
             )
 
         account_id = _extract_oauth_account_id(self.oauth_data.get("token"))
+        if self._has_configured_oauth_account(account_id):
+            return self.async_abort(reason="already_configured")
         unique_id = f"{DOMAIN}_oauth_{account_id}" if account_id else f"{DOMAIN}_oauth"
         await self.async_set_unique_id(unique_id)
         self._abort_if_unique_id_configured()
