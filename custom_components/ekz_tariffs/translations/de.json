@@ -146,6 +146,7 @@
         "name": "EMS-Verknüpfungs-URL",
         "state": {
           "link_required": "Verknüpfung erforderlich",
+          "link_unavailable": "Verknüpfung nicht verfügbar",
           "linked": "Verknüpft"
         }
       }

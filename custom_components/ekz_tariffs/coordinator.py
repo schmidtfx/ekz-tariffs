@@ -166,5 +166,6 @@ class EkzTariffsOAuthCoordinator(DataUpdateCoordinator[list[TariffSlot]]):
                 )
                 # Return empty list instead of raising error - integration continues to work
                 return []
+            raise UpdateFailed(f"Failed to fetch EKZ customer tariffs: {err}") from err
         except Exception as err:
             raise UpdateFailed(f"Failed to fetch EKZ customer tariffs: {err}") from err

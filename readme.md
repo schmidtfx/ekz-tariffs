@@ -11,7 +11,7 @@ This is the EKZ tariffs API integration for Home Assistant.
 - **Two Authentication Methods:**
   - **Public API**: Manually select your energy tariff (400D, 400D1–400D4, 400D_E, 400F, 400ST, 400WP, 400L, 400LS, 16L, 16LS)
   - **OAuth (NEW)**: Authenticate with your EKZ customer account to automatically retrieve your personalized tariffs
-- Refreshes latest energy prices every day at 6:30pm
+- Refreshes latest energy prices every day at 6:30pm (with automatic 15-minute retries if a fetch fails or slots are incomplete)
 - Let's you customize all entities this integration provides (every entity has a unique ID)
 - Provides current energy price
 - Provides a timestamp for the next change of the energy price
@@ -203,7 +203,7 @@ series:
 #### Feed-in Price
 - **Entity ID**: `sensor.<entry_name>_feed_in_price`
 - **Unit**: CHF/kWh
-- **Description**: Shows the current feed-in price (Einspeisevergütung) per 15-minute slot
+- **Description**: Shows the current feed-in price (Einspeisevergütung) per 15-minute slot, always without VAT (`exkl. MWST` — the `include_vat` option only applies to consumption tariffs)
 - **Attributes**:
   - `schedule`: Full slot schedule as a list of `{start, end, feed_in_chf_per_kwh}` entries covering today and tomorrow (as published by EKZ, typically by 18:00 for the next day)
   - `schedule_date`: Date of the current schedule

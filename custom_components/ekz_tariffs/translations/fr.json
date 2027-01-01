@@ -146,6 +146,7 @@
         "name": "URL de liaison EMS",
         "state": {
           "link_required": "Liaison requise",
+          "link_unavailable": "Liaison indisponible",
           "linked": "Lié"
         }
       }

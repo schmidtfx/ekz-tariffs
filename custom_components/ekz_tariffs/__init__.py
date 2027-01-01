@@ -5,10 +5,14 @@ import logging
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import config_entry_oauth2_flow
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
-from homeassistant.helpers.event import async_track_time_change
+from homeassistant.helpers.event import (
+    async_track_time_change,
+    async_track_time_interval,
+)
 from homeassistant.util import dt as dt_util
 
 from .api import EkzTariffsApi, EkzTariffsOAuthApi
@@ -39,9 +43,89 @@ from .coordinator import (
     EmsLinkStatusCoordinator,
 )
 from .oauth_impl import EKZOAuth2Implementation
+from .statistics import day_slot_prices
 from .storage import make_store, slots_from_json
 
 _LOGGER = logging.getLogger(__name__)
+
+RETRY_CHECK_INTERVAL = dt.timedelta(minutes=15)
+
+
+def _needs_retry(
+    coordinator: EkzTariffsCoordinator | EkzTariffsOAuthCoordinator,
+    now: dt.datetime,
+) -> bool:
+    """Return True if a failed or incomplete tariff schedule warrants a retry."""
+    if not coordinator.last_update_success:
+        return True
+
+    slots = coordinator.data or []
+    # Leave intentionally empty responses (e.g. unlinked OAuth EMS) alone.
+    if not slots:
+        return False
+
+    local_now = dt_util.as_local(now)
+    today = local_now.date()
+    if any(p is None for p in day_slot_prices(slots, today)):
+        return True
+
+    if (local_now.hour, local_now.minute) >= (FETCH_HOUR, FETCH_MINUTE):
+        tomorrow = today + dt.timedelta(days=1)
+        if any(p is None for p in day_slot_prices(slots, tomorrow)):
+            return True
+
+    return False
+
+
+def _register_services(hass: HomeAssistant, auth_type: str) -> None:
+    """Register domain-wide services once across all config entries."""
+    if not hass.services.has_service(DOMAIN, SERVICE_REFRESH):
+
+        async def _handle_refresh(call: ServiceCall) -> None:
+            entries: dict[str, dict] = hass.data.get(DOMAIN, {})
+            entry_id = call.data.get("entry_id")
+            if entry_id is not None:
+                entry_data = entries.get(entry_id)
+                if entry_data is None:
+                    raise ServiceValidationError(
+                        f"Unknown EKZ Tariffs config entry_id: {entry_id}"
+                    )
+                await entry_data["coordinator"].async_request_refresh()
+                return
+
+            for entry_data in list(entries.values()):
+                await entry_data["coordinator"].async_request_refresh()
+
+        hass.services.async_register(DOMAIN, SERVICE_REFRESH, _handle_refresh)
+
+    if auth_type == AUTH_TYPE_OAUTH and not hass.services.has_service(
+        DOMAIN, SERVICE_CHECK_EMS_LINK_STATUS
+    ):
+
+        async def _handle_check_ems_link_status(call: ServiceCall) -> None:
+            entries: dict[str, dict] = hass.data.get(DOMAIN, {})
+            entry_id = call.data.get("entry_id")
+            if entry_id is not None:
+                entry_data = entries.get(entry_id)
+                if entry_data is None or "ems_coordinator" not in entry_data:
+                    raise ServiceValidationError(
+                        f"Unknown EKZ Tariffs OAuth config entry_id: {entry_id}"
+                    )
+                _LOGGER.info("Checking EMS link status for %s", entry_id)
+                await entry_data["ems_coordinator"].async_request_refresh()
+                return
+
+            for entry_data in list(entries.values()):
+                ems_coord = entry_data.get("ems_coordinator")
+                if ems_coord is not None:
+                    _LOGGER.info("Checking EMS link status")
+                    await ems_coord.async_request_refresh()
+
+        hass.services.async_register(
+            DOMAIN,
+            SERVICE_CHECK_EMS_LINK_STATUS,
+            _handle_check_ems_link_status,
+        )
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -112,10 +196,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 )
                 current_status = ems_coordinator.data.get("link_status")
 
-                # If status changed from link_required to something else, refresh tariffs
+                # Refresh tariffs once linking completes (not on link_unavailable)
                 if (
                     previous_status == "link_required"
-                    and current_status != "link_required"
+                    and current_status == "link_established"
                 ):
                     _LOGGER.info("EMS linking completed, refreshing tariff data")
                     hass.async_create_task(coordinator.async_request_refresh())
@@ -204,29 +288,19 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     )
     entry.async_on_unload(unsub)
 
-    # Register refresh service
-    async def _handle_refresh(call: ServiceCall) -> None:
-        await coordinator.async_request_refresh()
+    async def _retry_if_incomplete(now: dt.datetime) -> None:
+        if _needs_retry(coordinator, now):
+            _LOGGER.debug("Tariff data incomplete or previous fetch failed; retrying")
+            await coordinator.async_request_refresh()
 
-    hass.services.async_register(
-        DOMAIN,
-        SERVICE_REFRESH,
-        _handle_refresh,
+    unsub_retry = async_track_time_interval(
+        hass,
+        _retry_if_incomplete,
+        RETRY_CHECK_INTERVAL,
     )
+    entry.async_on_unload(unsub_retry)
 
-    # Register check EMS link status service (only for OAuth)
-    if auth_type == AUTH_TYPE_OAUTH:
-
-        async def _handle_check_ems_link_status(call: ServiceCall) -> None:
-            """Check EMS link status and refresh coordinator."""
-            _LOGGER.info("Checking EMS link status")
-            await ems_coordinator.async_request_refresh()
-
-        hass.services.async_register(
-            DOMAIN,
-            SERVICE_CHECK_EMS_LINK_STATUS,
-            _handle_check_ems_link_status,
-        )
+    _register_services(hass, auth_type)
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True
@@ -236,5 +310,10 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Unload a config entry."""
     unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unload_ok:
-        hass.data[DOMAIN].pop(entry.entry_id, None)
+        domain_data: dict[str, dict] = hass.data.get(DOMAIN, {})
+        domain_data.pop(entry.entry_id, None)
+        if not domain_data:
+            hass.services.async_remove(DOMAIN, SERVICE_REFRESH)
+        if not any("ems_coordinator" in d for d in domain_data.values()):
+            hass.services.async_remove(DOMAIN, SERVICE_CHECK_EMS_LINK_STATUS)
     return unload_ok

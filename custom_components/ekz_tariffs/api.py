@@ -149,9 +149,8 @@ class EkzTariffsApi:
                         price_val = price_val * (1 + VAT_RATE)
                     break
 
+            # Feed-in compensation is paid without VAT to private Swiss PV producers.
             feed_in_val = _extract_chf_kwh(item.get("feed_in", []))
-            if feed_in_val is not None and incl_vat:
-                feed_in_val = feed_in_val * (1 + VAT_RATE)
 
             if price_val is None:
                 continue
@@ -240,10 +239,9 @@ class EkzTariffsOAuthApi:
             if regional_fee and regional_fee != REGIONAL_FEE_NONE:
                 price_val += _extract_chf_kwh(item.get("regional_fees", [])) or 0
 
+            # Feed-in compensation is paid without VAT to private Swiss PV producers.
             if incl_vat:
                 price_val = price_val * (1 + VAT_RATE)
-                if feed_in_val is not None:
-                    feed_in_val = feed_in_val * (1 + VAT_RATE)
 
             slots.append(
                 TariffSlot(

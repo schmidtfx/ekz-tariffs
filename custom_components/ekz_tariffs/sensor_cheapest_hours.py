@@ -65,6 +65,9 @@ class EkzHoursQuantileSensor(BinarySensorEntity):
         )
         self._handle_coordinator_update()
 
+    async def async_will_remove_from_hass(self) -> None:
+        self._clear_boundary_timer()
+
     def _clear_boundary_timer(self) -> None:
         if self._unsub_boundary:
             with contextlib.suppress(Exception):
