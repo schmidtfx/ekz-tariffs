@@ -6,15 +6,23 @@
         "description": "Choisissez comment vous souhaitez accéder aux données tarifaires EKZ",
         "data": {
           "auth_type": "Type d'authentification"
+        },
+        "data_description": {
+          "auth_type": "Utilisez l'API publique pour sélectionner manuellement un tarif, ou le compte client (OAuth) pour obtenir vos tarifs personnalisés."
         }
       },
       "public_config": {
         "title": "Configuration de l'API publique",
-        "description": "Sélectionnez votre plan tarifaire",
+        "description": "Sélectionnez votre plan tarifaire EKZ et les options de calcul",
         "data": {
-          "tariff_name": "Nom du tarif",
+          "tariff_name": "Plan tarifaire",
           "include_vat": "Inclure la TVA (8,1%)",
           "regional_fee": "Redevance régionale"
+        },
+        "data_description": {
+          "tariff_name": "Le plan tarifaire EKZ à suivre (ex. 400D1–400D4 pour 2027, 400D_E pour Einsiedeln ou 400F).",
+          "include_vat": "Ajouter la TVA suisse (8,1%) aux prix de consommation. Les tarifs de réinjection excluent toujours la TVA.",
+          "regional_fee": "Ajouter optionnellement une redevance communale ou régionale au tarif intégré."
         }
       },
       "oauth_client_type": {
@@ -22,6 +30,9 @@
         "description": "EKZ délivre deux types de clients OAuth. Choisissez celui qui correspond à vos identifiants :\n\n- **Confidentiel** — vous avez reçu un Client ID et un Client Secret.\n- **Public / PKCE** — vous avez reçu uniquement un Client ID (pas de secret).",
         "data": {
           "oauth_client_type": "Type de client"
+        },
+        "data_description": {
+          "oauth_client_type": "Choisissez Confidentiel si vous avez enregistré vos identifiants dans Identifiants d'application, ou Public / PKCE si EKZ ne vous a fourni qu'un Client ID."
         }
       },
       "public_client_config": {
@@ -29,6 +40,9 @@
         "description": "Saisissez le Client ID fourni par EKZ. Les clients publics n'ont pas de Client Secret — l'intégration utilise PKCE à la place.",
         "data": {
           "client_id": "Client ID"
+        },
+        "data_description": {
+          "client_id": "Le Client ID OAuth fourni par EKZ pour votre EMS Home Assistant."
         }
       },
       "pick_implementation": {
@@ -43,19 +57,59 @@
         "description": "Configurez comment vous souhaitez afficher vos prix tarifaires spécifiques au client",
         "data": {
           "include_vat": "Inclure la TVA (8,1%)",
+          "regional_fee": "Inclure les redevances régionales"
+        },
+        "data_description": {
+          "include_vat": "Ajouter la TVA suisse (8,1%) aux prix de consommation. Les tarifs de réinjection excluent toujours la TVA.",
+          "regional_fee": "Additionner les redevances régionales renvoyées par EKZ pour votre point de mesure."
+        }
+      },
+      "reauth_confirm": {
+        "title": "Réauthentifier le compte EKZ",
+        "description": "Votre session OAuth EKZ a expiré ou a été révoquée. Validez pour vous reconnecter avec votre compte myEKZ."
+      },
+      "reconfigure": {
+        "title": "Reconfigurer EKZ Dynamic Tariffs",
+        "description": "Mettre à jour votre plan tarifaire EKZ et vos paramètres de calcul",
+        "data": {
+          "tariff_name": "Plan tarifaire",
+          "include_vat": "Inclure la TVA (8,1%)",
           "regional_fee": "Redevance régionale"
+        },
+        "data_description": {
+          "tariff_name": "Le plan tarifaire EKZ à suivre.",
+          "include_vat": "Ajouter la TVA suisse (8,1%) aux prix de consommation. Les tarifs de réinjection excluent toujours la TVA.",
+          "regional_fee": "Ajouter optionnellement une redevance communale ou régionale au tarif intégré."
+        }
+      },
+      "reconfigure_oauth": {
+        "title": "Reconfigurer le compte client EKZ",
+        "description": "Mettre à jour vos options de tarif client",
+        "data": {
+          "include_vat": "Inclure la TVA (8,1%)",
+          "regional_fee": "Inclure les redevances régionales",
+          "client_id": "Client ID"
+        },
+        "data_description": {
+          "include_vat": "Ajouter la TVA suisse (8,1%) aux prix de consommation. Les tarifs de réinjection excluent toujours la TVA.",
+          "regional_fee": "Additionner les redevances régionales renvoyées par EKZ pour votre point de mesure.",
+          "client_id": "Le Client ID OAuth public/PKCE fourni par EKZ. Sa modification redirige vers EKZ pour réautoriser."
         }
       }
     },
     "error": {
       "already_configured": "Cette configuration est déjà configurée",
       "invalid_auth": "Authentification invalide",
+      "invalid_client_id": "Le Client ID ne peut pas être vide",
       "cannot_connect": "Échec de la connexion à l'API EKZ",
       "unknown": "Erreur inattendue"
     },
     "abort": {
       "already_configured": "Cette configuration est déjà configurée",
-      "oauth_error": "Échec de l'authentification OAuth"
+      "oauth_error": "Échec de l'authentification OAuth",
+      "reauth_successful": "La réauthentification a réussi",
+      "reconfigure_successful": "La reconfiguration a réussi",
+      "wrong_account": "Connecté avec un compte EKZ différent de celui configuré"
     }
   },
   "options": {
@@ -64,9 +118,14 @@
         "title": "Configurer les options des tarifs EKZ",
         "description": "Ajuster les paramètres de votre intégration tarifaire",
         "data": {
-          "tariff_name": "Nom du tarif",
+          "tariff_name": "Plan tarifaire",
           "include_vat": "Inclure la TVA (8,1%)",
           "regional_fee": "Redevance régionale"
+        },
+        "data_description": {
+          "tariff_name": "Le plan tarifaire EKZ à suivre.",
+          "include_vat": "Ajouter la TVA suisse (8,1%) aux prix de consommation. Les tarifs de réinjection excluent toujours la TVA.",
+          "regional_fee": "Inclure optionnellement les redevances communales ou régionales."
         }
       }
     }
@@ -90,33 +149,6 @@
       },
       "avg_tomorrow": {
         "name": "Prix moyen demain"
-      },
-      "cheapest_25_percent": {
-        "name": "25% heures les moins chères aujourd'hui"
-      },
-      "cheapest_10_percent": {
-        "name": "10% heures les moins chères aujourd'hui"
-      },
-      "cheapest_50_percent": {
-        "name": "50% heures les moins chères aujourd'hui"
-      },
-      "most_expensive_25_percent": {
-        "name": "25% heures les plus chères aujourd'hui"
-      },
-      "most_expensive_10_percent": {
-        "name": "10% heures les plus chères aujourd'hui"
-      },
-      "in_cheapest_2h_window": {
-        "name": "Dans fenêtre 2h la moins chère aujourd'hui"
-      },
-      "in_cheapest_4h_window": {
-        "name": "Dans fenêtre 4h la moins chère aujourd'hui"
-      },
-      "in_most_expensive_2h_window": {
-        "name": "Dans fenêtre 2h la plus chère aujourd'hui"
-      },
-      "in_most_expensive_4h_window": {
-        "name": "Dans fenêtre 4h la plus chère aujourd'hui"
       },
       "lowest_4h_today": {
         "name": "Fenêtre 4h la moins chère aujourd'hui"
@@ -152,6 +184,33 @@
       }
     },
     "binary_sensor": {
+      "cheapest_25_percent": {
+        "name": "25% heures les moins chères aujourd'hui"
+      },
+      "cheapest_10_percent": {
+        "name": "10% heures les moins chères aujourd'hui"
+      },
+      "cheapest_50_percent": {
+        "name": "50% heures les moins chères aujourd'hui"
+      },
+      "most_expensive_25_percent": {
+        "name": "25% heures les plus chères aujourd'hui"
+      },
+      "most_expensive_10_percent": {
+        "name": "10% heures les plus chères aujourd'hui"
+      },
+      "in_cheapest_2h_window": {
+        "name": "Dans fenêtre 2h la moins chère aujourd'hui"
+      },
+      "in_cheapest_4h_window": {
+        "name": "Dans fenêtre 4h la moins chère aujourd'hui"
+      },
+      "in_most_expensive_2h_window": {
+        "name": "Dans fenêtre 2h la plus chère aujourd'hui"
+      },
+      "in_most_expensive_4h_window": {
+        "name": "Dans fenêtre 4h la plus chère aujourd'hui"
+      },
       "ems_link_status": {
         "name": "Statut de liaison EMS"
       },
@@ -170,6 +229,76 @@
     "calendar": {
       "ekz_tariffs": {
         "name": "Tarifs EKZ"
+      }
+    }
+  },
+  "exceptions": {
+    "auth_expired": {
+      "message": "L'authentification OAuth EKZ a expiré ou a été refusée ; veuillez vous réauthentifier."
+    },
+    "tariff_update_failed": {
+      "message": "Échec de récupération des tarifs EKZ : {error}"
+    },
+    "customer_tariff_update_failed": {
+      "message": "Échec de récupération des tarifs clients EKZ : {error}"
+    },
+    "ems_status_failed": {
+      "message": "Échec de récupération du statut de liaison EMS EKZ : {error}"
+    },
+    "oauth_implementation_unavailable": {
+      "message": "L'implémentation OAuth EKZ est temporairement indisponible."
+    },
+    "missing_ems_instance_id": {
+      "message": "Aucun identifiant d'instance EMS trouvé dans l'entrée de configuration OAuth EKZ."
+    },
+    "invalid_entry_id": {
+      "message": "ID d'entrée de configuration EKZ Dynamic Tariffs inconnu : {entry_id}"
+    },
+    "entry_not_loaded": {
+      "message": "L'entrée de configuration EKZ Dynamic Tariffs n'est pas chargée : {entry_id}"
+    },
+    "no_loaded_entries": {
+      "message": "Aucune entrée de configuration EKZ Dynamic Tariffs chargée trouvée."
+    },
+    "not_oauth_entry": {
+      "message": "L'entrée de configuration {entry_id} n'utilise pas l'authentification OAuth."
+    },
+    "no_oauth_entries": {
+      "message": "Aucune entrée de configuration OAuth EKZ Dynamic Tariffs chargée trouvée."
+    },
+    "refresh_failed": {
+      "message": "Échec de l'actualisation des tarifs EKZ : {error}"
+    }
+  },
+  "issues": {
+    "deprecated_tariff_400d": {
+      "title": "Le tarif EKZ {tariff_name} a expiré le 31.12.2026",
+      "description": "Le tarif EKZ `{tariff_name}` a expiré le 31.12.2026 et a été remplacé par quatre groupes régionaux (`400D1`–`400D4`, visibles sur le portail myEKZ ; EKZ Einsiedeln utilise `400D_E`). Ouvrez **Paramètres > Appareils et services > EKZ Dynamic Tariffs** et reconfigurez l'intégration pour sélectionner votre groupe régional 2027."
+    },
+    "ems_link_required": {
+      "title": "Liaison EMS EKZ requise",
+      "description": "Votre instance Home Assistant doit être liée à votre point de mesure EKZ avant de pouvoir récupérer les tarifs clients personnalisés. Ouvrez **Paramètres > Appareils et services > EKZ Dynamic Tariffs**, consultez l'attribut `linking_url` de l'entité **Statut de liaison EMS** (ou **URL de liaison EMS**) pour approuver la liaison sur le portail EKZ, puis appuyez sur **Vérifier le statut de liaison EMS**."
+    }
+  },
+  "services": {
+    "refresh": {
+      "name": "Actualiser les tarifs",
+      "description": "Récupérer immédiatement les tarifs EKZ et mettre à jour le calendrier et les capteurs. Si entry_id est omis, actualise toutes les entrées chargées.",
+      "fields": {
+        "entry_id": {
+          "name": "ID d'entrée de configuration",
+          "description": "ID d'entrée de configuration Home Assistant facultatif pour n'actualiser qu'une seule instance EKZ Dynamic Tariffs."
+        }
+      }
+    },
+    "check_ems_link_status": {
+      "name": "Vérifier le statut de liaison EMS",
+      "description": "Vérifier le statut de liaison EMS pour les configurations OAuth et mettre à jour les capteurs d'état. Si entry_id est omis, vérifie toutes les entrées OAuth chargées.",
+      "fields": {
+        "entry_id": {
+          "name": "ID d'entrée de configuration",
+          "description": "ID d'entrée de configuration Home Assistant facultatif pour ne vérifier qu'une seule instance OAuth EKZ Dynamic Tariffs."
+        }
       }
     }
   }

@@ -44,9 +44,15 @@ async def test_public_config_flow_accepts_400d_clusters(
     )
     assert tariff_key.default() == "400F"
 
-    with patch(
-        "custom_components.ekz_tariffs.async_setup_entry",
-        return_value=True,
+    with (
+        patch(
+            "custom_components.ekz_tariffs.api.EkzTariffsApi.fetch_tariffs",
+            return_value=[],
+        ),
+        patch(
+            "custom_components.ekz_tariffs.async_setup_entry",
+            return_value=True,
+        ),
     ):
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"],

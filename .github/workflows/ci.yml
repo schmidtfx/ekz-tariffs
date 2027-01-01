@@ -24,6 +24,7 @@ jobs:
           pip install \
             pytest \
             pytest-asyncio \
+            pytest-cov \
             pytest-homeassistant-custom-component \
             ruff \
             mypy \
@@ -35,9 +36,8 @@ jobs:
       - name: Ruff (format check)
         run: ruff format --check .
 
-      - name: Pytest
-        run: pytest -q
+      - name: Pytest (coverage >= 95%)
+        run: pytest --cov=custom_components.ekz_tariffs --cov-report=term-missing --cov-fail-under=95 -q
 
-      - name: Mypy (optional)
-        continue-on-error: true
-        run: mypy custom_components
+      - name: Mypy (strict)
+        run: mypy custom_components/ekz_tariffs

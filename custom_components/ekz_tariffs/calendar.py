@@ -2,55 +2,48 @@ from __future__ import annotations
 
 import contextlib
 import datetime as dt
+from collections.abc import Callable, Coroutine
+from typing import Any
 
-from custom_components.ekz_tariffs.api import TariffSlot
 from homeassistant.components.calendar import CalendarEntity, CalendarEvent
-from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
-from homeassistant.helpers.entity import DeviceInfo
-from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.event import async_track_point_in_time
 from homeassistant.util import dt as dt_util
 
-from .const import DOMAIN, EVENT_TARIFF_START, EVENT_TYPE
-from .coordinator import EkzTariffsCoordinator
+from .api import TariffSlot
+from .const import EVENT_TARIFF_START, EVENT_TYPE
+from .coordinator import EkzTariffsBaseCoordinator, EkzTariffsConfigEntry
+from .entity import EkzTariffsEntity
 from .utils import FusedEvent, fuse_slots
 
+PARALLEL_UPDATES = 0
 
-class EkzTariffsCalendar(CalendarEntity):
-    _attr_name: str
-    _attr_unique_id: str
-    _attr_has_entity_name = True
+
+class EkzTariffsCalendar(EkzTariffsEntity, CalendarEntity):
+    """Calendar exposing EKZ dynamic tariff windows as events."""
+
+    _attr_translation_key = "ekz_tariffs"
 
     def __init__(
         self,
-        hass: HomeAssistant,
         entry_id: str,
         tariff_name: str | None,
-        coordinator: EkzTariffsCoordinator,
+        coordinator: EkzTariffsBaseCoordinator,
     ) -> None:
-        self.hass = hass
-        self._entry_id = entry_id
-        self._tariff_name = tariff_name
-        self._coordinator = coordinator
+        super().__init__(coordinator, entry_id, tariff_name)
         self._attr_unique_id = f"{entry_id}_calendar"
-        self._attr_name = "EKZ Tariffs"
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, entry_id)},
-        )
-
         self._events: list[CalendarEvent] = []
         self._fused: list[FusedEvent] = []
-        self._unsubs: list[callable] = []
+        self._unsubs: list[Callable[[], None]] = []
 
     async def async_added_to_hass(self) -> None:
-        self.async_on_remove(
-            self._coordinator.async_add_listener(self._handle_coordinator_update)
-        )
-        self._handle_coordinator_update()
+        await super().async_added_to_hass()
+        self._rebuild_events()
 
     async def async_will_remove_from_hass(self) -> None:
         self._clear_scheduled_callbacks()
+        await super().async_will_remove_from_hass()
 
     def _clear_scheduled_callbacks(self) -> None:
         for unsub in self._unsubs:
@@ -66,18 +59,21 @@ class EkzTariffsCalendar(CalendarEntity):
             if fe.start <= now:
                 continue
 
-            def _make_cb(start: dt.datetime, end: dt.datetime, price: float):
+            def _make_cb(
+                start: dt.datetime, end: dt.datetime, price: float
+            ) -> Callable[[dt.datetime], Coroutine[Any, Any, None]]:
                 async def _cb(_now: dt.datetime) -> None:
-                    event_data = {
+                    event_data: dict[str, Any] = {
                         "type": EVENT_TARIFF_START,
                         "entry_id": self._entry_id,
                         "start": start.isoformat(),
-                        "end": start.isoformat(),
+                        "end": end.isoformat(),
                         "price_chf_per_kwh": price,
                     }
                     if self._tariff_name:
                         event_data["tariff_name"] = self._tariff_name
                     self.hass.bus.async_fire(EVENT_TYPE, event_data)
+                    self.async_write_ha_state()
 
                 return _cb
 
@@ -86,8 +82,8 @@ class EkzTariffsCalendar(CalendarEntity):
             )
             self._unsubs.append(unsub)
 
-    def _handle_coordinator_update(self) -> None:
-        slots: list[TariffSlot] = self._coordinator.data or []
+    def _rebuild_events(self) -> None:
+        slots: list[TariffSlot] = self.coordinator.data or []
         self._fused = fuse_slots(slots)
 
         events: list[CalendarEvent] = []
@@ -114,7 +110,11 @@ class EkzTariffsCalendar(CalendarEntity):
 
         self._events = events
         self._schedule_callbacks()
-        self.async_write_ha_state()
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        self._rebuild_events()
+        super()._handle_coordinator_update()
 
     @property
     def event(self) -> CalendarEvent | None:
@@ -130,7 +130,6 @@ class EkzTariffsCalendar(CalendarEntity):
     async def async_get_events(
         self, hass: HomeAssistant, start_date: dt.datetime, end_date: dt.datetime
     ) -> list[CalendarEvent]:
-        # Follow HA calendar range semantics :contentReference[oaicite:4]{index=4}
         out: list[CalendarEvent] = []
         for ev in self._events:
             if not isinstance(ev.start, dt.datetime) or not isinstance(
@@ -148,14 +147,15 @@ class EkzTariffsCalendar(CalendarEntity):
 
 async def async_setup_entry(
     hass: HomeAssistant,
-    entry: ConfigEntry,
-    async_add_entries: AddEntitiesCallback,
+    entry: EkzTariffsConfigEntry,
+    async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
-    data = hass.data[DOMAIN][entry.entry_id]
-    async_add_entries(
+    """Set up EKZ Tariffs calendar entity."""
+    runtime_data = entry.runtime_data
+    async_add_entities(
         [
             EkzTariffsCalendar(
-                hass, entry.entry_id, data["tariff_name"], data["coordinator"]
+                entry.entry_id, runtime_data.tariff_name, runtime_data.coordinator
             )
         ],
         update_before_add=False,

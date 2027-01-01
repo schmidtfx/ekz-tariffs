@@ -2,19 +2,27 @@
 
 ## Project overview
 
-`ekz_tariffs` is a Home Assistant custom integration (HACS) that exposes EKZ
-(Swiss utility) dynamic energy tariffs as sensors, a calendar, and buttons.
-It supports two auth modes: a public tariff API (no login, manual tariff
-selection) and an OIDC OAuth flow against EKZ's Keycloak realm (confidential
-and PKCE/public clients) for personalized customer tariffs.
+`ekz_tariffs` is a Home Assistant Marketplace custom integration (Platinum quality
+scale) that exposes EKZ (Swiss utility) dynamic energy tariffs as sensors, binary
+sensors, a calendar, and buttons. It supports two auth modes: a public tariff API
+(no login, manual tariff selection) and an OIDC OAuth flow against EKZ's Keycloak
+realm (confidential and PKCE/public clients) for personalized customer tariffs.
 
 - Integration code lives under `custom_components/ekz_tariffs/`.
 - `const.py` holds domain constants, API endpoints, and OAuth config.
 - `oauth_impl.py` / `application_credentials.py` / `config_flow.py` implement
-  the OAuth2 + PKCE flow on top of `homeassistant.helpers.config_entry_oauth2_flow`.
-- `api.py` holds the HTTP clients for the public and OAuth-authenticated APIs.
-- `coordinator.py` / `sensor.py` / `calendar.py` / `button.py` are the HA
-  platform entities.
+  the OAuth2 + PKCE flow, reauthentication, reconfiguration, and options flows
+  on top of `homeassistant.helpers.config_entry_oauth2_flow`.
+- `api.py` holds the async HTTP clients for the public and OAuth-authenticated APIs.
+- `coordinator.py` holds `EkzTariffsRuntimeData`, `EkzTariffsConfigEntry`, and
+  the `DataUpdateCoordinator` subclasses.
+- `entity.py` holds the shared `CoordinatorEntity` base classes.
+- `services.py` registers domain-wide actions in `async_setup`.
+- `diagnostics.py` provides redacted config entry diagnostics.
+- `sensor.py` / `binary_sensor.py` / `calendar.py` / `button.py` are the HA
+  platform entities; icons live in `icons.json` and translations in `translations/`.
+- `quality_scale.yaml` tracks compliance with all 54 Home Assistant Quality Scale
+  rules (Bronze through Platinum).
 - Tests live in `tests/ekz_tariffs/`, mirroring the module under test.
 
 Runtime dependencies are managed by Home Assistant itself via
@@ -27,7 +35,7 @@ Create/activate the venv and install dev tooling (matches CI):
 
 ```bash
 python -m venv .venv && source .venv/bin/activate
-pip install pytest pytest-asyncio pytest-homeassistant-custom-component ruff mypy types-requests
+pip install pytest pytest-asyncio pytest-cov pytest-homeassistant-custom-component ruff mypy types-requests
 ```
 
 ## Build, lint, and test commands
@@ -35,30 +43,24 @@ pip install pytest pytest-asyncio pytest-homeassistant-custom-component ruff myp
 Run these before considering any change done — they match `.github/workflows/ci.yml` exactly:
 
 ```bash
-ruff check .              # lint
-ruff format --check .     # formatting
-pytest -q                 # test suite
-mypy custom_components    # type check (informational only — CI runs this with continue-on-error)
+ruff check .                                                                # lint
+ruff format --check .                                                       # formatting
+pytest --cov=custom_components.ekz_tariffs --cov-report=term-missing --cov-fail-under=95 -q
+mypy custom_components/ekz_tariffs                                          # strict type check
 ```
 
 To scope a single test file during iteration: `pytest tests/ekz_tariffs/test_oauth_impl.py -v`.
-
-Note: `mypy` in this repo currently has a pre-existing, unrelated failure
-caused by a stale `build/` artifact (gitignored) creating a duplicate module
-path, plus a `python_version` mismatch against the installed Home Assistant
-package's syntax. This is why CI treats mypy as non-blocking — don't try to
-silence it by suppressing errors in code you touch; if it's actually your
-change causing a new mypy failure, fix that, but don't chase the pre-existing
-`build/`-artifact error.
 
 ## Code style
 
 - Python 3.12+ (repo declares `requires-python = ">=3.12"`; CI runs on 3.13).
 - Formatting/linting via `ruff` (line length 88, `E`/`F`/`W`/`I`/`B`/`UP`/`SIM`/`RUF` rule sets — see `pyproject.toml`).
+- Strict `mypy` (`strict = true` in `pyproject.toml`) across `custom_components/ekz_tariffs/`.
 - `from __future__ import annotations` at the top of every module.
-- Follow existing Home Assistant integration conventions: async everywhere,
-  config entries over YAML config, `hass.helpers.aiohttp_client.async_get_clientsession(hass)`
-  for HTTP calls rather than ad-hoc `aiohttp.ClientSession()` instances.
+- Follow Home Assistant Platinum quality scale conventions: `entry.runtime_data`
+  with `EkzTariffsConfigEntry`, `PARALLEL_UPDATES` on every platform, `icons.json`
+  for entity/service icons, translated entity names and exceptions in `translations/*.json`,
+  and `async_get_clientsession(hass)` for HTTP calls.
 - No comments explaining *what* code does — only non-obvious *why* (a hidden
   constraint, a workaround, a subtle invariant).
 - Auth-type naming: `AUTH_TYPE_PUBLIC`/`AUTH_TYPE_OAUTH` (in `const.py`) mean

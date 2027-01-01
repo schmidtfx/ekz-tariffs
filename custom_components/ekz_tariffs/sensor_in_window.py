@@ -4,34 +4,31 @@ from __future__ import annotations
 
 import contextlib
 import datetime as dt
+from collections.abc import Callable
 from typing import Any, Literal
 
-from homeassistant.components.binary_sensor import (
-    BinarySensorEntity,
-)
-from homeassistant.core import HomeAssistant
-from homeassistant.helpers.entity import DeviceInfo
+from homeassistant.components.binary_sensor import BinarySensorEntity
+from homeassistant.core import callback
 from homeassistant.helpers.event import async_track_point_in_time
 from homeassistant.util import dt as dt_util
 
 from .api import TariffSlot
-from .const import DOMAIN
-from .statistics import bucket_prices, rolling_window_extreme
+from .coordinator import EkzTariffsBaseCoordinator
+from .entity import EkzTariffsEntity
+from .statistics import WindowResult, bucket_prices, rolling_window_extreme
 from .utils import next_midnight
 
 
-class EkzInConsecutiveWindowSensor(BinarySensorEntity):
+class EkzInConsecutiveWindowSensor(EkzTariffsEntity, BinarySensorEntity):
     """Binary sensor that indicates if current time is in the cheapest/most expensive consecutive window."""
 
-    _attr_has_entity_name = True
     _attr_entity_registry_enabled_default = False
 
     def __init__(
         self,
-        hass: HomeAssistant,
         entry_id: str,
         tariff_name: str | None,
-        coordinator,
+        coordinator: EkzTariffsBaseCoordinator,
         window_hours: int = 2,
         mode: Literal["cheapest", "most_expensive"] = "cheapest",
     ) -> None:
@@ -41,43 +38,29 @@ class EkzInConsecutiveWindowSensor(BinarySensorEntity):
             window_hours: Number of consecutive hours (e.g., 2 for 2-hour window, 4 for 4-hour window)
             mode: "cheapest" for lowest prices, "most_expensive" for highest prices
         """
-        self.hass = hass
-        self._entry_id = entry_id
-        self._tariff_name = tariff_name
-        self._coordinator = coordinator
+        super().__init__(coordinator, entry_id, tariff_name)
         self._window_hours = window_hours
         self._window_minutes = window_hours * 60
         self._mode = mode
         self._stat_mode = "min" if mode == "cheapest" else "max"
 
-        # Create unique IDs and names
         mode_label = "cheapest" if mode == "cheapest" else "most_expensive"
-        name_label = "Cheapest" if mode == "cheapest" else "Most expensive"
+        key = f"in_{mode_label}_{window_hours}h_window"
 
-        self._attr_unique_id = f"{entry_id}_in_{mode_label}_{window_hours}h_window"
-        self._attr_name = f"In {name_label} {window_hours}h window today"
-        self._attr_icon = (
-            "mdi:clock-check-outline"
-            if mode == "cheapest"
-            else "mdi:clock-alert-outline"
-        )
-        self._unsub_update: Any | None = None
-        self._unsub_midnight: Any | None = None
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, entry_id)},
-        )
+        self._attr_unique_id = f"{entry_id}_{key}"
+        self._attr_translation_key = key
+        self._unsub_update: Callable[[], None] | None = None
+        self._unsub_midnight: Callable[[], None] | None = None
 
     async def async_added_to_hass(self) -> None:
-        self.async_on_remove(
-            self._coordinator.async_add_listener(self._handle_coordinator_update)
-        )
+        await super().async_added_to_hass()
         self._schedule_midnight_update()
         self._schedule_next_boundary_update()
-        self._handle_coordinator_update()
 
     async def async_will_remove_from_hass(self) -> None:
         self._clear_boundary_timer()
         self._clear_midnight_timer()
+        await super().async_will_remove_from_hass()
 
     def _clear_boundary_timer(self) -> None:
         if self._unsub_update:
@@ -113,8 +96,7 @@ class EkzInConsecutiveWindowSensor(BinarySensorEntity):
         if window_result is None:
             return
 
-        # Schedule at window start or end, whichever is next
-        next_boundary = None
+        next_boundary: dt.datetime | None = None
         if now < window_result.start:
             next_boundary = window_result.start
         elif now < window_result.end:
@@ -130,14 +112,15 @@ class EkzInConsecutiveWindowSensor(BinarySensorEntity):
                 self.hass, _on_boundary, next_boundary
             )
 
+    @callback
     def _handle_coordinator_update(self) -> None:
         """Handle coordinator update - reschedule and update state."""
         self._schedule_next_boundary_update()
-        self.async_write_ha_state()
+        super()._handle_coordinator_update()
 
-    def _get_window_result(self):
+    def _get_window_result(self) -> WindowResult | None:
         """Get the window result for today."""
-        slots: list[TariffSlot] = self._coordinator.data or []
+        slots: list[TariffSlot] = self.coordinator.data or []
         if not slots:
             return None
 
@@ -177,10 +160,7 @@ class EkzInConsecutiveWindowSensor(BinarySensorEntity):
             attrs["window_start"] = window_result.start.isoformat()
             attrs["window_end"] = window_result.end.isoformat()
             attrs["window_average_price"] = round(window_result.avg, 6)
-
-            # Check if we're currently in the window
-            in_window = window_result.start <= now < window_result.end
-            attrs["in_window"] = in_window
+            attrs["in_window"] = window_result.start <= now < window_result.end
         else:
             attrs["window_start"] = None
             attrs["window_end"] = None

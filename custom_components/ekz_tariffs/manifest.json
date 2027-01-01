@@ -1,13 +1,16 @@
 {
   "domain": "ekz_tariffs",
   "name": "EKZ Dynamic Tariffs",
+  "categories": ["energy.energy_prices"],
   "codeowners": ["@schmidtfx"],
   "config_flow": true,
+  "connectivity": ["cloud"],
   "dependencies": ["application_credentials"],
   "documentation": "https://github.com/schmidtfx/ekz-tariffs",
   "integration_type": "service",
   "iot_class": "cloud_polling",
   "issue_tracker": "https://github.com/schmidtfx/ekz-tariffs/issues",
+  "quality_scale": "platinum",
   "requirements": [],
   "version": "0.8.0"
 }

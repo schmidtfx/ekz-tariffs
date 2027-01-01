@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from homeassistant.core import HomeAssistant
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
@@ -42,6 +43,6 @@ def slots_from_json(raw: list[dict[str, Any]]) -> list[TariffSlot]:
     return out
 
 
-def make_store(hass, entry_id: str) -> Store:
+def make_store(hass: HomeAssistant, entry_id: str) -> Store[dict[str, Any]]:
     # Unique key per config entry
     return Store(hass, STORAGE_VERSION, f"ekz_tariffs.{entry_id}")
