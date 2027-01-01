@@ -1,7 +1,14 @@
+from __future__ import annotations
+
 from homeassistant.const import Platform
 
 DOMAIN = "ekz_tariffs"
-PLATFORMS: list[Platform] = [Platform.BUTTON, Platform.CALENDAR, Platform.SENSOR]
+PLATFORMS: list[Platform] = [
+    Platform.BINARY_SENSOR,
+    Platform.BUTTON,
+    Platform.CALENDAR,
+    Platform.SENSOR,
+]
 
 CONF_TARIFF_NAME = "tariff_name"
 CONF_AUTH_TYPE = "auth_type"
@@ -25,6 +32,7 @@ AUTH_TYPE_PUBLIC = "public"
 AUTH_TYPE_OAUTH = "oauth"
 # 400D expires 2026-12-31 in the EKZ area; 400F is valid across all municipalities.
 DEFAULT_TARIFF_NAME = "400F"
+DEPRECATED_TARIFF_400D = "400D"
 
 API_BASE = "https://api.tariffs.ekz.ch/v1"
 # API_BASE = "https://test-api.tariffs.ekz.ch/v1"
@@ -49,5 +57,8 @@ EVENT_TARIFF_START = "tariff_start"
 
 SERVICE_REFRESH = "refresh"
 SERVICE_CHECK_EMS_LINK_STATUS = "check_ems_link_status"
+
+ISSUE_DEPRECATED_TARIFF_400D = "deprecated_tariff_400d"
+ISSUE_EMS_LINK_REQUIRED = "ems_link_required"
 
 VAT_RATE = 0.081

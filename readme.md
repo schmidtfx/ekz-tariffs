@@ -1,157 +1,169 @@
 # EKZ Dynamic Tariffs
 
-[![hacs_badge](https://img.shields.io/badge/HACS-Custom-orange.svg)](https://github.com/custom-components/hacs)
+<!-- ha-marketplace:exclude-start -->
+[![Open your Home Assistant instance and open a repository in the Marketplace.](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=schmidtfx&repository=ekz-tariffs&category=integration)
 ![GitHub Release](https://img.shields.io/github/v/release/schmidtfx/ekz-tariffs)
 ![GitHub License](https://img.shields.io/github/license/schmidtfx/ekz-tariffs)
+<!-- ha-marketplace:exclude-end -->
 
-This is the EKZ tariffs API integration for Home Assistant.
+The **EKZ Dynamic Tariffs** integration connects Home Assistant to the tariff API of **EKZ (Elektrizitätswerke des Kantons Zürich)**, a Swiss electricity utility. It retrieves 15-minute electricity consumption and solar feed-in prices for today and tomorrow, exposing them as sensors, binary sensors, a calendar, and buttons so you can monitor electricity costs and shift energy consumption to the cheapest hours.
 
-## Features
+## Use Cases
 
-- **Two Authentication Methods:**
-  - **Public API**: Manually select your energy tariff (400D, 400D1–400D4, 400D_E, 400F, 400ST, 400WP, 400L, 400LS, 16L, 16LS)
-  - **OAuth (NEW)**: Authenticate with your EKZ customer account to automatically retrieve your personalized tariffs
-- Refreshes latest energy prices every day at 6:30pm (with automatic 15-minute retries if a fetch fails or slots are incomplete)
-- Let's you customize all entities this integration provides (every entity has a unique ID)
-- Provides current energy price
-- Provides a timestamp for the next change of the energy price
-- Provides sensors to indicate the most expensive and cheapest hours for today and tomorrow
+- **EV charging**: Automatically start charging your electric vehicle during the cheapest 2-hour or 4-hour consecutive window of the day.
+- **Heat pump & hot water scheduling**: Boost thermal storage during the cheapest 25% of hours and pause during the most expensive peak hours.
+- **Home battery optimization**: Charge batteries from the grid when prices drop and discharge during high-price windows.
+- **Smart appliances**: Schedule dishwashers, washing machines, and dryers using the `Lowest 2h/4h window` or `In cheapest window` binary sensors.
+- **Solar PV feed-in monitoring**: Track your 15-minute solar feed-in remuneration (`Einspeisevergütung`) alongside consumption prices.
 
+## Supported Tariffs & Scope
+
+This integration works exclusively for electricity tariffs published by **EKZ (Switzerland)** via `api.tariffs.ekz.ch`:
+
+- **Public API (no login required)**:
+  - Dynamic 2027 regional clusters: `400D1`, `400D2`, `400D3`, `400D4` (check your cluster in the [myEKZ portal](https://www.ekz.ch/de/privatkunden/service/meinekz/meinekz-oeffnen.html))
+  - EKZ Einsiedeln dynamic tariff: `400D_E`
+  - Standard & commercial tariffs: `400F`, `400ST`, `400WP`, `400L`, `400LS`, `16L`, `16LS`
+  - Legacy `400D`: Expired on 2026-12-31 in the EKZ supply area; still selectable for existing entries so you can migrate cleanly (a repair issue warns you to switch to `400D1`–`400D4` or `400D_E`).
+- **Customer Account (OAuth)**:
+  - Personalized tariffs for any **myEKZ** customer account with approved OAuth credentials (both **Confidential** and **Public / PKCE** clients).
+- **Not supported**: Utilities other than EKZ.
+
+<!-- ha-marketplace:exclude-start -->
 ## Installation
 
-There are two ways this integration can be installed into Home Assistant.
+### Home Assistant Marketplace (Recommended — Home Assistant 2026.11+)
 
-The easiest and recommended way is to install the integration using HACS, which makes future updates easy to track and install.
+This integration is listed in the official Home Assistant Marketplace catalog:
 
-Alternatively, installation can be done manually copying the files in this repository into `custom_components` directory in the Home Assistant configuration directory:
+1. Click the badge at the top of this page, or open **Settings** → **Marketplace** in Home Assistant.
+2. Search for **EKZ Dynamic Tariffs**.
+3. Click **Install**.
+4. Because this integration uses a UI config flow, it loads immediately on a first install — no restart is needed before adding it under **Settings** → **Devices & services**. (Updates and removals still require a restart.)
 
-1. Open the configuration directory of your Home Assistant installation.
-2. If you do not have a custom_components directory, create it.
-3. In the custom_components directory, create a new directory called `ekz_tariffs`.
-4. Copy all files from the `custom_components/ekz_tariffs/` directory in this repository into the `ekz_tariffs` directory.
-5. Restart Home Assistant.
-6. Add the integration to Home Assistant (see **Configuration**).
+### HACS (Home Assistant 2026.6 – 2026.10)
+
+On Home Assistant versions prior to 2026.11, install **EKZ Dynamic Tariffs** from the HACS default store and restart Home Assistant.
+
+### Manual Installation
+
+1. Open your Home Assistant configuration directory (the folder containing `configuration.yaml`).
+2. Create a `custom_components` folder if it does not exist.
+3. Copy `custom_components/ekz_tariffs/` from this repository into `custom_components/ekz_tariffs/`.
+4. Restart Home Assistant.
+<!-- ha-marketplace:exclude-end -->
 
 ## Configuration
 
 Configuration is done through the Home Assistant UI.
 
-To add the integration, go to **Settings** ➤ **Devices & Services** ➤ **Integrations**, click ➕ **Add Integration**, and search for "EKZ Dynamic Tariffs".
+[![Open your Home Assistant instance and start setting up a new integration.](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=ekz_tariffs)
 
-### Authentication Methods
+Or manually: go to **Settings** → **Devices & services**, click **+ Add integration**, and search for **EKZ Dynamic Tariffs**.
 
-When adding the integration, you'll be asked to choose an authentication method:
+### Setup Parameters
 
-#### 1. Public API (Manual Tariff Selection)
-Select this option if you want to manually choose your tariff plan. This doesn't require any authentication with EKZ.
+When adding the integration, you choose an authentication method:
 
-**Configuration Variables:**
+| Parameter | Auth Method | Required | Default | Description |
+| :-------- | :---------- | :------- | :------ | :---------- |
+| `auth_type` | Both | Yes | `public` | Choose **Public API** (select tariff manually) or **Customer Account (OAuth)** (personalized tariffs). |
+| `tariff_name` | Public API | Yes | `400F` | Tariff plan (`400D1`–`400D4`, `400D_E`, `400F`, `400ST`, `400WP`, `400L`, `400LS`, `16L`, `16LS`, or legacy `400D`). |
+| `include_vat` | Both | No | `false` | Add Swiss VAT (8.1%) to consumption prices. Feed-in prices always exclude VAT. |
+| `regional_fee` | Public API | No | `none` | Regional fee surcharge (`none`, `regional_fees_lt500MWh_ZH`, `regional_fees_gt500MWh_ZH`, `regional_fees_Menzingen`, `regional_fees_Einsiedeln`). |
+| `regional_fee` | OAuth | No | `false` | Boolean toggle to include the regional fees returned by EKZ for your metering point. |
+| `oauth_client_type` | OAuth | Yes | `confidential` | Choose **Confidential** (Client ID + Client Secret via Application Credentials) or **Public / PKCE** (Client ID only). |
+| `client_id` | OAuth (PKCE) | Yes | — | Public OAuth Client ID issued by EKZ (no secret required). |
 
-| Name | Type | Default | Description |
-| :--- | :--- | :------ | :---------- |
-| `tariff_name` | `enum` | `400F` | 400D (until 2026-12-31), 400D1–400D4 (2027 regional clusters in myEKZ), 400D_E (EKZ Einsiedeln), 400F, 400ST, 400WP, 400L, 400LS, 16L, 16LS |
+The Public API flow tests connectivity to EKZ before creating the entry.
 
-> **2027 400D regional clusters:** `400D` expires on 2026-12-31 in the EKZ service area and is replaced by four regional clusters (`400D1`–`400D4`, visible in the myEKZ portal; EKZ Einsiedeln continues using `400D_E`). Existing Public API users can switch their tariff in the integration options without removing the integration. OAuth users are switched automatically.
+> **2027 400D regional clusters:** `400D` expired on 2026-12-31 in the EKZ service area and was replaced by four regional clusters (`400D1`–`400D4`, visible in the myEKZ portal; EKZ Einsiedeln uses `400D_E`). Existing Public API users can switch their tariff via **Reconfigure** or **Configure** without removing the integration. OAuth users are switched automatically.
 
-#### 2. Customer Account (OAuth - Personalized Tariffs)
-Select this option to authenticate with your EKZ customer account and automatically retrieve your personalized tariff data.
+### Customer Account (OAuth) Setup
 
 **Prerequisites:**
-- You need OAuth credentials (Client ID, and Client Secret if EKZ issued you a confidential client) from EKZ
-- You must have a myEKZ customer account
+- An active **myEKZ** customer account.
+- OAuth credentials issued by EKZ (Client ID, and Client Secret if EKZ issued a confidential client).
 
-**OAuth Setup:**
-
-📖 **[Complete OAuth Setup Guide](OAUTH_SETUP.md)** - Comprehensive documentation with detailed instructions, troubleshooting, and technical details.
+📖 **[Complete OAuth Setup Guide](OAUTH_SETUP.md)** — Detailed architecture, PKCE details, API reference, and OAuth troubleshooting.
 
 **Quick Start:**
 
-1. **Request OAuth Credentials from EKZ:**
-   - Contact EKZ via their [official form](https://forms.office.com/Pages/ResponsePage.aspx?id=XqcHk8gVZkSibazU0UTTpczKnf9BpR1ErQgdpIRN1u1UNThURkhZTjI1TjhLV1pLUzJNR1M2OThWTiQlQCN0PWcu&r12784a0e65bd412da19fd29d26f2e4fc=https%3A%2F%2F)
-   - Request OAuth credentials for API access
-   - Provide your redirect URI: `https://my.home-assistant.io/redirect/oauth`
-   - Wait for approval and receive your Client ID and Client Secret
+1. **Request OAuth Credentials from EKZ**:
+   - Submit EKZ's [official EMS request form](https://forms.office.com/Pages/ResponsePage.aspx?id=XqcHk8gVZkSibazU0UTTpczKnf9BpR1ErQgdpIRN1u1UNThURkhZTjI1TjhLV1pLUzJNR1M2OThWTiQlQCN0PWcu&r12784a0e65bd412da19fd29d26f2e4fc=https%3A%2F%2F).
+   - Provide the redirect URI: `https://my.home-assistant.io/redirect/oauth`.
+2. **Confidential Clients — Add Application Credentials**:
+   - Go to **Settings** → **Devices & services** → **Application Credentials**, click **+ Add application credential**, select **EKZ Dynamic Tariffs**, and enter your Client ID and Client Secret.
+   - *Public / PKCE clients (Client ID only):* skip this step; the setup flow will ask for your Client ID directly.
+3. **Add the Integration**:
+   - Choose **Customer Account (OAuth - personalized tariffs)**, select your client type, authorize with your myEKZ account, and complete the one-time EMS linking step.
 
-2. **Configure Application Credentials in Home Assistant:**
-   - Go to **Settings** ➤ **Devices & Services** ➤ **Application Credentials**
-   - Click ➕ **Add Application Credential**
-   - Select "EKZ Dynamic Tariffs"
-   - Enter your Client ID and Client Secret received from EKZ
-   - Click **Submit**
+### Options & Reconfiguration
 
-   *If EKZ issued you a **public/PKCE client** (Client ID only, no secret), skip this step — the integration's own setup flow will ask you to choose "Public / PKCE" and enter just your Client ID.*
+You can adjust settings at any time without removing the integration (preserving entity customizations and history):
 
-3. **Add the Integration:**
-   - Go to **Settings** ➤ **Devices & Services** ➤ **Integrations**
-   - Click ➕ **Add Integration**
-   - Search for "EKZ Dynamic Tariffs"
-   - Choose "Customer Account (OAuth - personalized tariffs)"
-   - Follow the OAuth flow to authenticate with your myEKZ account
-   - Complete the EMS linking process (one-time setup)
+- **Reconfigure** (**Settings** → **Devices & services** → **EKZ Dynamic Tariffs** → ⋮ → **Reconfigure**): Change `tariff_name` (validated against EKZ before saving), `include_vat`, `regional_fee`, or (for PKCE OAuth entries) `client_id`.
+- **Configure / Options** (**Settings** → **Devices & services** → **EKZ Dynamic Tariffs** → **Configure**): Adjust `tariff_name` (Public API), `include_vat`, and `regional_fee`.
 
-**OAuth Benefits:**
-- ✅ Automatically retrieves tariffs specific to your metering point
-- ✅ No need to manually select tariff plans
-- ✅ Access to customer-specific API endpoints
-- ✅ Stays synchronized with tariff assignment changes
+## Data Updates
 
-**Need Help?** See the [OAuth Setup Documentation](OAUTH_SETUP.md) for troubleshooting, technical details, and advanced configuration.
+- **Scheduled fetch**: Tariffs are fetched once daily at **18:30 local time** (EKZ typically publishes next-day prices by 18:00).
+- **Automatic retry**: Every **15 minutes**, the integration checks whether the previous fetch failed, today's slots have gaps, or (after 18:30) tomorrow's slots are still missing, and automatically retries until the schedule is complete.
+- **Offline cache**: Fetched tariff slots and the publication timestamp are persisted locally in Home Assistant storage and restored immediately on startup.
+- **Exact boundary updates**: Sensors and binary sensors update at exact 15-minute price boundaries, hourly boundaries, window boundaries, and local midnight without unnecessary polling.
 
-## Sensors
+## Supported Functionality
 
-This integration provides multiple sensors to help you monitor and optimize your energy consumption based on dynamic tariff prices.
+### Sensors
 
-### Sensors Overview
+| Sensor | Unit / Device Class | Category | Enabled by Default | Description |
+| :----- | :------------------ | :------- | :----------------- | :---------- |
+| Current price | `CHF/kWh` | Primary | ✅ | Current electricity consumption price, plus `raw_today` and `raw_tomorrow` 15-minute arrays |
+| Feed-in price | `CHF/kWh` | Primary | ✅ | Current solar feed-in price (always excl. VAT) with full `schedule` attribute |
+| Next change | Timestamp | Diagnostic | ✅ | Timestamp of the next price change |
+| Average price today | `CHF/kWh` | Primary | ✅ | Time-weighted average price for today with min/max timestamps, median, and quartiles |
+| Average price tomorrow | `CHF/kWh` | Primary | ❌ | Time-weighted average price for tomorrow with statistics |
+| Lowest 2h / 4h window today | `CHF/kWh` | Primary | ❌ | Average price and start/end times of the cheapest 2h or 4h consecutive window today |
+| Lowest 2h / 4h window tomorrow | `CHF/kWh` | Primary | ❌ | Average price and start/end times of the cheapest 2h or 4h consecutive window tomorrow |
+| Highest 2h / 4h window today | `CHF/kWh` | Primary | ❌ | Average price and start/end times of the most expensive 2h or 4h consecutive window today |
+| Highest 2h / 4h window tomorrow | `CHF/kWh` | Primary | ❌ | Average price and start/end times of the most expensive 2h or 4h consecutive window tomorrow |
+| EMS linking URL* | Enum | Diagnostic | ❌ | OAuth only: EMS link state (`link_required`, `link_unavailable`, `linked`) and `linking_url` attribute |
 
-| Sensor Name | Type | Unit | Enabled by Default | Description |
-| :---------- | :--- | :--- | :----------------- | :---------- |
-| Current price | Sensor | CHF/kWh | ✅ | Current electricity price, plus raw 15-min price arrays for today and tomorrow |
-| Feed-in price | Sensor | CHF/kWh | ✅ | Current feed-in price with full slot schedule as attribute |
-| Next change | Sensor | Timestamp | ✅ | When the price will next change |
-| Average price today | Sensor | CHF/kWh | ✅ | Average price for today with statistics |
-| Average price tomorrow | Sensor | CHF/kWh | ❌ | Average price for tomorrow with statistics |
-| Lowest 2h window today | Sensor | CHF/kWh | ❌ | Average price of cheapest 2h consecutive window today |
-| Lowest 2h window tomorrow | Sensor | CHF/kWh | ❌ | Average price of cheapest 2h consecutive window tomorrow |
-| Lowest 4h window today | Sensor | CHF/kWh | ❌ | Average price of cheapest 4h consecutive window today |
-| Lowest 4h window tomorrow | Sensor | CHF/kWh | ❌ | Average price of cheapest 4h consecutive window tomorrow |
-| Highest 2h window today | Sensor | CHF/kWh | ❌ | Average price of most expensive 2h consecutive window today |
-| Highest 2h window tomorrow | Sensor | CHF/kWh | ❌ | Average price of most expensive 2h consecutive window tomorrow |
-| Highest 4h window today | Sensor | CHF/kWh | ❌ | Average price of most expensive 4h consecutive window today |
-| Highest 4h window tomorrow | Sensor | CHF/kWh | ❌ | Average price of most expensive 4h consecutive window tomorrow |
-| Cheapest 25% hours today | Binary | - | ❌ | ON if current hour is in cheapest 25% of hours |
-| Cheapest 10% hours today | Binary | - | ❌ | ON if current hour is in cheapest 10% of hours |
-| Cheapest 50% hours today | Binary | - | ❌ | ON if current hour is in cheapest 50% of hours |
-| Most expensive 25% hours today | Binary | - | ❌ | ON if current hour is in most expensive 25% of hours |
-| Most expensive 10% hours today | Binary | - | ❌ | ON if current hour is in most expensive 10% of hours |
-| In cheapest 2h window today | Binary | - | ❌ | ON if currently in the cheapest 2h consecutive window |
-| In cheapest 4h window today | Binary | - | ❌ | ON if currently in the cheapest 4h consecutive window |
-| In most expensive 2h window today | Binary | - | ❌ | ON if currently in the most expensive 2h consecutive window |
-| In most expensive 4h window today | Binary | - | ❌ | ON if currently in the most expensive 4h consecutive window |
-| EMS link status* | Binary | - | ✅ | OAuth only: Shows EMS connection status |
-| EMS linking URL* | Sensor | - | ❌ | OAuth only: Provides EMS linking URL when needed |
+### Binary Sensors
 
-*Only available when using OAuth authentication
+| Binary Sensor | Device Class | Category | Enabled by Default | Description |
+| :------------ | :----------- | :------- | :----------------- | :---------- |
+| Cheapest 10% / 25% / 50% hours today | — | Primary | ❌ | `ON` when the current hour is in the cheapest X% of hours today |
+| Most expensive 10% / 25% hours today | — | Primary | ❌ | `ON` when the current hour is in the most expensive X% of hours today |
+| In cheapest 2h / 4h window today | — | Primary | ❌ | `ON` while currently inside today's cheapest consecutive 2h or 4h window |
+| In most expensive 2h / 4h window today | — | Primary | ❌ | `ON` while currently inside today's most expensive consecutive 2h or 4h window |
+| VAT included | — | Diagnostic | ❌ | `ON` if Swiss VAT (8.1%) is included in consumption prices |
+| EMS link status* | Connectivity | Diagnostic | ✅ | OAuth only: `ON` when EMS link is established, `OFF` when linking is required or unavailable |
 
-### Price Sensors
+### Calendar
 
-#### Current Price
-- **Entity ID**: `sensor.<entry_name>_current_price`
-- **Unit**: CHF/kWh
-- **Description**: Shows the current electricity price
-- **Attributes**:
-  - `raw_today`: Flat list of 15-minute prices for today, indexed from local midnight
-  - `raw_tomorrow`: Same for tomorrow, `null` until EKZ publishes (typically by 18:00)
-  - `publication_timestamp`: When the price data was last fetched from EKZ
-  - `schedule_date`: Date of the current schedule
-  - `next_change`: Timestamp when the price will next change
-  - `slot_start`: Start time of the current price slot
-  - `slot_end`: End time of the current price slot
-  - `tariff_name`: Name of your tariff plan (if using Public API)
+- **EKZ Tariffs** (`calendar.<device>_ekz_tariffs`): Exposes fused contiguous price blocks as calendar events and fires `ekz_tariffs_event` (`type: tariff_start`) on the Home Assistant event bus whenever a new price block starts (with `entry_id`, `start`, `end`, `price_chf_per_kwh`, and optional `tariff_name`).
 
-##### Raw price arrays
+### Buttons
 
-`raw_today` and `raw_tomorrow` are plain lists of prices, one per 15-minute slot, starting at
-local midnight. Index `i` therefore covers `00:00 + i * 15min`:
+| Button | Category | Enabled by Default | Description |
+| :----- | :------- | :----------------- | :---------- |
+| Refresh tariffs | Config | ✅ | Immediately fetches the latest tariffs from EKZ |
+| Check EMS link status* | Config | ✅ | OAuth only: Checks EMS linking status and updates the EMS sensors |
+
+*\*Only created for OAuth entries.*
+
+### Diagnostics & Repair Issues
+
+- **Diagnostics**: Download a redacted diagnostics report (with OAuth tokens, client IDs, EMS instance IDs, and linking URLs redacted) from **Settings** → **Devices & services** → **EKZ Dynamic Tariffs** → ⋮ → **Download diagnostics**.
+- **Repair Issues**:
+  - Automatically alerts you under **Settings** → **System** → **Repairs** if a Public API entry is still configured with the expired `400D` tariff, and clears once switched to a 2027 regional cluster.
+  - Automatically alerts you with the linking URL when an OAuth entry requires EMS linking, and clears once linking is established.
+- **Automatic Reauthentication**: When an EKZ OAuth refresh token expires or is revoked, Home Assistant automatically prompts you to reauthenticate from the UI without losing entities or history.
+
+### Raw Price Arrays & Sensor Attributes
+
+`sensor.<device>_current_price` exposes `raw_today` and `raw_tomorrow` as plain lists of 15-minute prices indexed from local midnight (`00:00 + i * 15min`), plus `publication_timestamp`, `schedule_date`, `next_change`, `slot_start`, `slot_end`, and (for Public API) `tariff_name`:
 
 ```yaml
 publication_timestamp: '2026-10-28T18:30:12+01:00'
@@ -159,19 +171,86 @@ raw_today: [0.21195, 0.20723, 0.20677, ...]
 raw_tomorrow: [null, null, null, ...]
 ```
 
-Two things to handle when consuming them:
+- **Unpublished slots are `null`.** Filter on `typeof v === "number"` before plotting or averaging.
+- **DST days are not 96 entries.** Spring-forward days have 92 entries and fall-back days have 100 entries.
+- `raw_today`, `raw_tomorrow`, and feed-in `schedule` are excluded from the Home Assistant recorder to prevent database bloat.
 
-- **Unpublished slots are `null`.** `raw_tomorrow` is a full-length list of `null` until EKZ
-  publishes the next day, so filter on `typeof v === "number"` rather than assuming numbers.
-- **DST days are not 96 entries.** On the spring-forward day the list has 92 entries and on the
-  fall-back day 100. Derive timestamps by adding `i * 15min` to local midnight instead of
-  hard-coding a length.
+`sensor.<device>_average_price_today` (and `..._tomorrow`) also expose `day`, `min_price_chf_per_kwh`, `min_price_start`, `min_price_end`, `max_price_chf_per_kwh`, `max_price_start`, `max_price_end`, `median_price_chf_per_kwh`, `q25_price_chf_per_kwh`, `q75_price_chf_per_kwh`, `slots_count`, and `covered_minutes`.
 
-These arrays are excluded from the recorder, so they do not bloat your history database — but it
-also means they are not available in historical states, only on the current state.
+## Actions
 
-Example [apexcharts-card](https://github.com/RomRider/apexcharts-card) config showing today and
-tomorrow:
+| Action | Description | Parameters |
+| :----- | :---------- | :--------- |
+| `ekz_tariffs.refresh` | Fetch EKZ tariffs now and update calendar and sensors | `entry_id` (optional) |
+| `ekz_tariffs.check_ems_link_status` | Check EMS linking status for OAuth entries | `entry_id` (optional) |
+
+### `ekz_tariffs.refresh`
+
+```yaml
+action: ekz_tariffs.refresh
+data:
+  entry_id: "a1b2c3d4e5f6g7h8i9j0" # optional; omit to refresh all loaded entries
+```
+
+### `ekz_tariffs.check_ems_link_status`
+
+```yaml
+action: ekz_tariffs.check_ems_link_status
+data:
+  entry_id: "a1b2c3d4e5f6g7h8i9j0" # optional; omit to check all loaded OAuth entries
+```
+
+## Examples
+
+### Start EV Charging During the Cheapest 4-Hour Window
+
+First enable `binary_sensor.ekz_tariff_400d1_in_cheapest_4h_window_today` in the entity settings, then add an automation:
+
+```yaml
+alias: Charge EV during cheapest 4h window
+triggers:
+  - trigger: state
+    entity_id: binary_sensor.ekz_tariff_400d1_in_cheapest_4h_window_today
+actions:
+  - choose:
+      - conditions:
+          - condition: state
+            entity_id: binary_sensor.ekz_tariff_400d1_in_cheapest_4h_window_today
+            state: "on"
+        sequence:
+          - action: switch.turn_on
+            target:
+              entity_id: switch.ev_charger
+      - conditions:
+          - condition: state
+            entity_id: binary_sensor.ekz_tariff_400d1_in_cheapest_4h_window_today
+            state: "off"
+        sequence:
+          - action: switch.turn_off
+            target:
+              entity_id: switch.ev_charger
+```
+
+### Notify When Electricity Price Drops Below a Threshold
+
+```yaml
+alias: Notify on cheap EKZ electricity
+triggers:
+  - trigger: numeric_state
+    entity_id: sensor.ekz_tariff_400d1_current_price
+    below: 0.15
+actions:
+  - action: notify.mobile_app_phone
+    data:
+      title: Cheap electricity right now
+      message: >-
+        EKZ price is {{ states('sensor.ekz_tariff_400d1_current_price') }} CHF/kWh
+        until {{ state_attr('sensor.ekz_tariff_400d1_current_price', 'slot_end') }}.
+```
+
+### Plot Today and Tomorrow Prices with ApexCharts Card
+
+Example [apexcharts-card](https://github.com/RomRider/apexcharts-card) configuration:
 
 ```yaml
 type: custom:apexcharts-card
@@ -182,7 +261,7 @@ header:
   show: true
   title: EKZ Dynamic Prices
 series:
-  - entity: sensor.ekz_400d_current_price
+  - entity: sensor.ekz_tariff_400d1_current_price
     type: column
     data_generator: |
       const midnight = new Date(); midnight.setHours(0,0,0,0);
@@ -200,189 +279,54 @@ series:
       return out;
 ```
 
-#### Feed-in Price
-- **Entity ID**: `sensor.<entry_name>_feed_in_price`
-- **Unit**: CHF/kWh
-- **Description**: Shows the current feed-in price (Einspeisevergütung) per 15-minute slot, always without VAT (`exkl. MWST` — the `include_vat` option only applies to consumption tariffs)
-- **Attributes**:
-  - `schedule`: Full slot schedule as a list of `{start, end, feed_in_chf_per_kwh}` entries covering today and tomorrow (as published by EKZ, typically by 18:00 for the next day)
-  - `schedule_date`: Date of the current schedule
-  - `next_change`: Timestamp when the feed-in price will next change
-  - `slot_start`: Start time of the current feed-in slot
-  - `slot_end`: End time of the current feed-in slot
-  - `tariff_name`: Name of your tariff plan (if using Public API)
+## Known Limitations
 
-#### Next Change
-- **Entity ID**: `sensor.<entry_name>_next_change`
-- **Type**: Timestamp sensor
-- **Description**: Indicates when the price will next change
-- **Attributes**:
-  - `slot_start`: Start time of the current slot
-  - `slot_end`: End time of the current slot
-  - `tariff_name`: Name of your tariff plan (if using Public API)
+- **Publication time**: EKZ publishes next-day tariffs around 18:00 local time. Before publication, tomorrow's sensors report `unknown` and `raw_tomorrow` contains `null` entries.
+- **OAuth token lifetime**: EKZ OAuth refresh tokens expire after 30 days or 10 refresh uses. When this occurs, Home Assistant prompts you to reauthenticate from the UI.
+- **Manual EMS linking**: First-time OAuth setup requires opening the EKZ linking URL in your browser to approve your metering point.
+- **Feed-in VAT**: Feed-in compensation (`sensor.*_feed_in_price`) is always reported without VAT (`exkl. MWST`), even when `include_vat` is enabled.
+- **Recorder exclusions**: `raw_today`, `raw_tomorrow`, and feed-in `schedule` are excluded from the Home Assistant recorder and are therefore only available on the current state, not in historical recorder data.
 
-### Daily Statistics Sensors
+## Troubleshooting
 
-#### Average Price Today
-- **Entity ID**: `sensor.<entry_name>_average_price_today`
-- **Unit**: CHF/kWh
-- **Description**: Shows the average electricity price for today
-- **Attributes**:
-  - `day`: Date for which the average is calculated
-  - `min_price_chf_per_kwh`: Minimum price of the day
-  - `min_price_start` / `min_price_end`: Start and end of the cheapest block of the day (the earliest one if the price occurs more than once)
-  - `max_price_chf_per_kwh`: Maximum price of the day
-  - `max_price_start` / `max_price_end`: Start and end of the most expensive block of the day (the earliest one if the price occurs more than once)
-  - `median_price_chf_per_kwh`: Median price of the day
-  - `q25_price_chf_per_kwh`: 25th percentile price
-  - `q75_price_chf_per_kwh`: 75th percentile price
-  - `slots_count`: Number of price slots
-  - `covered_minutes`: Total minutes covered by slots
+### Entities Show `unavailable`
 
-#### Average Price Tomorrow
-- **Entity ID**: `sensor.<entry_name>_average_price_tomorrow`
-- **Unit**: CHF/kWh
-- **Description**: Shows the average electricity price for tomorrow (disabled by default)
-- **Attributes**: Same as "Average Price Today"
+- Verify your Home Assistant instance can reach `https://api.tariffs.ekz.ch/v1/tariffs`.
+- If EKZ's API experiences a temporary outage, the integration retries automatically every 15 minutes and recovers once EKZ responds again.
+- You can also press the **Refresh tariffs** button or run the `ekz_tariffs.refresh` action to retry immediately.
 
-### Window Extreme Sensors
+### Tomorrow's Prices Are Missing (`unknown` / `null`)
 
-These sensors identify the time windows with the lowest or highest average prices for consecutive hours.
+- EKZ publishes tomorrow's tariffs around 18:00 local time; the integration fetches them at 18:30 and retries every 15 minutes if still incomplete.
 
-#### Lowest/Highest 2-Hour Windows
-- **Entity IDs**: 
-  - `sensor.<entry_name>_lowest_2h_window_today`
-  - `sensor.<entry_name>_lowest_2h_window_tomorrow`
-  - `sensor.<entry_name>_highest_2h_window_today`
-  - `sensor.<entry_name>_highest_2h_window_tomorrow`
-- **Unit**: CHF/kWh
-- **Description**: Shows the average price of the lowest/highest 2-hour consecutive window
-- **Attributes**:
-  - `window_start`: Start time of the window
-  - `window_end`: End time of the window
-  - `window_minutes`: Duration of the window (120)
-  - `mode`: Either "min" or "max"
-  - `date`: Date for which the window is calculated
+### Warning About Expired `400D` Tariff
 
-#### Lowest/Highest 4-Hour Windows
-- **Entity IDs**: 
-  - `sensor.<entry_name>_lowest_4h_window_today`
-  - `sensor.<entry_name>_lowest_4h_window_tomorrow`
-  - `sensor.<entry_name>_highest_4h_window_today`
-  - `sensor.<entry_name>_highest_4h_window_tomorrow`
-- **Unit**: CHF/kWh
-- **Description**: Shows the average price of the lowest/highest 4-hour consecutive window
-- **Attributes**: Same as 2-hour windows, but with `window_minutes`: 240
+- `400D` expired on 2026-12-31. Check your 2027 regional cluster (`400D1`–`400D4`, or `400D_E` for Einsiedeln) in the myEKZ portal, then open **Settings** → **Devices & services** → **EKZ Dynamic Tariffs** → ⋮ → **Reconfigure** and select your new cluster.
 
-### Quantile Sensors (Binary)
+### OAuth Authentication Expired
 
-These binary sensors indicate if the current hour falls within a certain percentage of cheapest/most expensive hours of the day.
+- If your EKZ refresh token expires or is revoked, Home Assistant creates a **Reconfigure / Reauthenticate** prompt on the **EKZ Dynamic Tariffs** card under **Settings** → **Devices & services**. Click it to sign in again without deleting the integration.
 
-#### Cheapest Hours Sensors
-- **Entity IDs**: 
-  - `binary_sensor.<entry_name>_cheapest_25_percent_hours_today` *(disabled by default)*
-  - `binary_sensor.<entry_name>_cheapest_10_percent_hours_today` *(disabled by default)*
-  - `binary_sensor.<entry_name>_cheapest_50_percent_hours_today` *(disabled by default)*
-- **Description**: ON when the current hour is in the cheapest X% of hours today
-- **Attributes**:
-  - `current_hour`: The current hour (0-23)
-  - `current_hour_price`: Price for the current hour
-  - `threshold_price_Xth_percentile`: Price threshold for the percentile
-  - `cheap_hours`: List of hours that qualify as cheap
-  - `hourly_prices`: All hourly prices for the day
-  - `quantile`: The quantile value (0.25, 0.10, 0.50)
-  - `mode`: "cheapest"
+### EMS Linking Required (OAuth)
 
-#### Most Expensive Hours Sensors
-- **Entity IDs**: 
-  - `binary_sensor.<entry_name>_most_expensive_25_percent_hours_today` *(disabled by default)*
-  - `binary_sensor.<entry_name>_most_expensive_10_percent_hours_today` *(disabled by default)*
-- **Description**: ON when the current hour is in the most expensive X% of hours today
-- **Attributes**:
-  - Similar to cheapest hours sensors, but with `expensive_hours` instead of `cheap_hours`
-  - `mode`: "most_expensive"
+- Open **Settings** → **System** → **Repairs** to follow the linking URL directly, or inspect the `linking_url` attribute on `binary_sensor.<device>_ems_link_status`. After approving in myEKZ, press **Check EMS link status**.
 
-### In Window Sensors (Binary)
+### Debug Logging & Diagnostics
 
-These binary sensors indicate if the current time falls within the cheapest/most expensive consecutive time window.
+To collect logs for a bug report, add the following to `configuration.yaml` (or enable debug logging on the integration card in the UI):
 
-#### In Cheapest Window Sensors
-- **Entity IDs**: 
-  - `binary_sensor.<entry_name>_in_cheapest_2h_window_today` *(disabled by default)*
-  - `binary_sensor.<entry_name>_in_cheapest_4h_window_today` *(disabled by default)*
-- **Description**: ON when currently in the cheapest 2h/4h consecutive window of today
-- **Attributes**:
-  - `window_start`: Start time of the cheapest window
-  - `window_end`: End time of the cheapest window
-  - `window_average_price`: Average price during this window
-  - `window_hours`: Duration in hours (2 or 4)
-  - `mode`: "cheapest"
-  - `in_window`: Boolean indicating if currently in the window
-
-#### In Most Expensive Window Sensors
-- **Entity IDs**: 
-  - `binary_sensor.<entry_name>_in_most_expensive_2h_window_today` *(disabled by default)*
-  - `binary_sensor.<entry_name>_in_most_expensive_4h_window_today` *(disabled by default)*
-- **Description**: ON when currently in the most expensive 2h/4h consecutive window of today
-- **Attributes**: Same as cheapest window sensors, but with `mode`: "most_expensive"
-
-### OAuth-Specific Sensors
-
-These sensors are only available when using OAuth authentication with your EKZ customer account.
-
-#### EMS Link Status (Binary)
-- **Entity ID**: `binary_sensor.<entry_name>_ems_link_status`
-- **Device Class**: Connectivity
-- **Description**: Shows if your Home Assistant instance is linked to EKZ's Energy Management System (EMS)
-- **State**: ON = Linked, OFF = Link required or error
-- **Attributes**:
-  - `ems_instance_id`: Your EMS instance identifier
-  - `linking_url`: URL to complete the linking process (if required)
-  - `last_error`: Error message (if any)
-
-#### EMS Linking URL
-- **Entity ID**: `sensor.<entry_name>_ems_linking_url` *(disabled by default)*
-- **Description**: Provides the URL needed to link your Home Assistant to EKZ's EMS
-- **State**: "Link required" or "Linked"
-- **Attributes**:
-  - `linking_url`: The URL to visit for linking (when link is required)
-- **Availability**: Only available when linking is required
-
-## Service Actions
-
-### Service Actions Overview
-
-| Service Name | Description | Parameters | OAuth Only |
-| :----------- | :---------- | :--------- | :--------- |
-| `ekz_tariffs.refresh` | Fetch EKZ tariffs now and update calendar/sensors | `entry_id` (optional) | ❌ |
-| `ekz_tariffs.check_ems_link_status` | Check EMS linking status and update status sensors | None | ✅ |
-
-### Refresh Tariffs
-
-**Service**: `ekz_tariffs.refresh`
-
-Triggers an immediate update of the energy prices, calendar, and all sensors.
-
-**Parameters**:
-- `entry_id` (optional): Home Assistant config entry ID to refresh only one EKZ Tariffs instance. If omitted, refreshes all EKZ Tariffs entries.
-  - Example: `"a1b2c3d4e5f6g7h8i9j0"`
-
-**Example**:
 ```yaml
-service: ekz_tariffs.refresh
-data:
-  entry_id: "a1b2c3d4e5f6g7h8i9j0"
+logger:
+  default: info
+  logs:
+    custom_components.ekz_tariffs: debug
 ```
 
-### Check EMS Link Status
+You can also download a redacted diagnostics file via **Settings** → **Devices & services** → **EKZ Dynamic Tariffs** → ⋮ → **Download diagnostics** and attach it to a [GitHub issue](https://github.com/schmidtfx/ekz-tariffs/issues).
 
-**Service**: `ekz_tariffs.check_ems_link_status`
+## Removing the Integration
 
-Checks the EMS linking status for OAuth configurations and updates the EMS status sensors. This service is only available for OAuth-based integrations.
-
-**Parameters**: None
-
-**Example**:
-```yaml
-service: ekz_tariffs.check_ems_link_status
-```
+1. Go to **Settings** → **Devices & services** and select **EKZ Dynamic Tariffs**.
+2. Click the three-dot menu (⋮) on the entry you want to remove and select **Delete**.
+3. *(OAuth confidential clients only)* If you no longer need the credentials, go to **Settings** → **Devices & services** → **Application Credentials** and delete the **EKZ Dynamic Tariffs** entry.
+4. *(Optional)* To uninstall the custom integration code, open **Settings** → **Marketplace**, select **EKZ Dynamic Tariffs**, click **Remove**, and restart Home Assistant.

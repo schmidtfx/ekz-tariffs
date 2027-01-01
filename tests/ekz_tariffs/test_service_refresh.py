@@ -20,7 +20,7 @@ async def test_refresh_service_calls_coordinator(
         assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
         await hass.async_block_till_done()
 
-    coordinator = hass.data[DOMAIN][mock_config_entry.entry_id]["coordinator"]
+    coordinator = mock_config_entry.runtime_data.coordinator
 
     # Spy on async_request_refresh
     with patch.object(coordinator, "async_request_refresh", new=AsyncMock()) as spy:

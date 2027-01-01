@@ -3,10 +3,9 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, replace
 from datetime import datetime
-from typing import Any
+from typing import Any, Protocol
 
-from aiohttp import ClientSession
-from homeassistant.helpers.config_entry_oauth2_flow import OAuth2Session
+from aiohttp import ClientResponseError, ClientSession, ClientTimeout
 from homeassistant.util import dt as dt_util
 
 from .const import (
@@ -21,16 +20,37 @@ from .const import (
 
 _LOGGER = logging.getLogger(__name__)
 
+_REQUEST_TIMEOUT = ClientTimeout(total=30)
+
+
+class EkzAuthError(Exception):
+    """Raised when EKZ OAuth authentication or token refresh fails."""
+
+
+class OAuthSessionProtocol(Protocol):
+    """Minimal protocol satisfied by HA's OAuth2Session and config-flow temp sessions."""
+
+    @property
+    def token(self) -> dict[str, Any]:
+        """Return the current OAuth token dict."""
+
+    async def async_ensure_token_valid(self) -> None:
+        """Ensure the OAuth access token is valid, refreshing if needed."""
+
 
 def _extract_chf_kwh(components: list[dict[str, Any]]) -> float | None:
     for comp in components:
         if comp.get("unit") == "CHF_kWh":
-            return comp.get("value")
+            value = comp.get("value")
+            if value is not None:
+                return float(value)
     return None
 
 
 @dataclass(frozen=True)
 class TariffSlot:
+    """Single tariff slot with consumption and optional feed-in price."""
+
     start: datetime
     end: datetime
     price_chf_per_kwh: float
@@ -56,7 +76,7 @@ class EMSLinkStatus:
 class EkzTariffsApi:
     """API client for EKZ public tariffs."""
 
-    def __init__(self, session: ClientSession):
+    def __init__(self, session: ClientSession) -> None:
         self._session = session
 
     async def fetch_tariffs(
@@ -79,7 +99,9 @@ class EkzTariffsApi:
 
         url = f"{API_BASE}{API_TARIFFS_PATH}"
 
-        async with self._session.get(url, params=params, timeout=30) as resp:
+        async with self._session.get(
+            url, params=params, timeout=_REQUEST_TIMEOUT
+        ) as resp:
             resp.raise_for_status()
             data: dict[str, Any] = await resp.json()
 
@@ -116,18 +138,20 @@ class EkzTariffsApi:
         url = f"{API_BASE}{API_TARIFFS_PATH}"
 
         try:
-            async with self._session.get(url, params=params, timeout=30) as resp:
+            async with self._session.get(
+                url, params=params, timeout=_REQUEST_TIMEOUT
+            ) as resp:
                 resp.raise_for_status()
                 data: dict[str, Any] = await resp.json()
         except Exception:
-            _LOGGER.exception("Failed to fetch regional fee %s", fee_name)
+            _LOGGER.warning("Failed to fetch regional fee %s", fee_name, exc_info=True)
             return None
 
         # Regional fee responses use the "regional_fees" key instead of "integrated"
         for item in data.get("prices", []):
             fee = _extract_chf_kwh(item.get("regional_fees", []))
             if fee is not None:
-                return float(fee)
+                return fee
 
         return None
 
@@ -141,29 +165,22 @@ class EkzTariffsApi:
             end_ts = dt_util.parse_datetime(item["end_timestamp"])
             if start_ts is None or end_ts is None:
                 continue
-            price_val = None
-            for comp in item.get("integrated", []):
-                if comp.get("unit") == "CHF_kWh":
-                    price_val = comp.get("value")
-                    if incl_vat:
-                        price_val = price_val * (1 + VAT_RATE)
-                    break
+            price_val = _extract_chf_kwh(item.get("integrated", []))
+            if price_val is None:
+                continue
+            if incl_vat:
+                price_val = price_val * (1 + VAT_RATE)
 
             # Feed-in compensation is paid without VAT to private Swiss PV producers.
             feed_in_val = _extract_chf_kwh(item.get("feed_in", []))
-
-            if price_val is None:
-                continue
 
             slots.append(
                 TariffSlot(
                     start=dt_util.as_local(start_ts),
                     end=dt_util.as_local(end_ts),
-                    price_chf_per_kwh=round(float(price_val), 4),
+                    price_chf_per_kwh=round(price_val, 4),
                     feed_in_chf_per_kwh=(
-                        round(float(feed_in_val), 4)
-                        if feed_in_val is not None
-                        else None
+                        round(feed_in_val, 4) if feed_in_val is not None else None
                     ),
                 )
             )
@@ -175,13 +192,22 @@ class EkzTariffsApi:
 class EkzTariffsOAuthApi:
     """API client for EKZ authenticated endpoints using OAuth2."""
 
-    def __init__(self, oauth_session: OAuth2Session, session: ClientSession):
+    def __init__(
+        self, oauth_session: OAuthSessionProtocol, session: ClientSession
+    ) -> None:
         self._oauth_session = oauth_session
         self._session = session
 
     async def _get_headers(self) -> dict[str, str]:
         """Get authorization headers with valid access token."""
-        await self._oauth_session.async_ensure_token_valid()
+        try:
+            await self._oauth_session.async_ensure_token_valid()
+        except ClientResponseError as err:
+            if err.status in (400, 401, 403):
+                raise EkzAuthError(
+                    f"OAuth token refresh failed with HTTP {err.status}"
+                ) from err
+            raise
         return {
             "Authorization": f"Bearer {self._oauth_session.token['access_token']}",
         }
@@ -208,11 +234,21 @@ class EkzTariffsOAuthApi:
         headers = await self._get_headers()
 
         async with self._session.get(
-            url, params=params, headers=headers, timeout=30
+            url, params=params, headers=headers, timeout=_REQUEST_TIMEOUT
         ) as resp:
+            if resp.status in (401, 403):
+                error_text = await resp.text()
+                _LOGGER.debug(
+                    "Customer tariffs auth failed with %s: %s",
+                    resp.status,
+                    error_text,
+                )
+                raise EkzAuthError(
+                    f"Customer tariffs request unauthorized (HTTP {resp.status})"
+                )
             if resp.status != 200:
                 error_text = await resp.text()
-                _LOGGER.error(
+                _LOGGER.debug(
                     "Customer tariffs request failed with %s: %s",
                     resp.status,
                     error_text,
@@ -237,7 +273,7 @@ class EkzTariffsOAuthApi:
 
             # Sum regional fees from the same response (no extra API call)
             if regional_fee and regional_fee != REGIONAL_FEE_NONE:
-                price_val += _extract_chf_kwh(item.get("regional_fees", [])) or 0
+                price_val += _extract_chf_kwh(item.get("regional_fees", [])) or 0.0
 
             # Feed-in compensation is paid without VAT to private Swiss PV producers.
             if incl_vat:
@@ -247,11 +283,9 @@ class EkzTariffsOAuthApi:
                 TariffSlot(
                     start=dt_util.as_local(start_ts),
                     end=dt_util.as_local(end_ts),
-                    price_chf_per_kwh=round(float(price_val), 4),
+                    price_chf_per_kwh=round(price_val, 4),
                     feed_in_chf_per_kwh=(
-                        round(float(feed_in_val), 4)
-                        if feed_in_val is not None
-                        else None
+                        round(feed_in_val, 4) if feed_in_val is not None else None
                     ),
                 )
             )
@@ -274,23 +308,26 @@ class EkzTariffsOAuthApi:
         _LOGGER.debug("Checking EMS link status for instance: %s", ems_instance_id)
 
         async with self._session.get(
-            url, params=params, headers=headers, timeout=30
+            url, params=params, headers=headers, timeout=_REQUEST_TIMEOUT
         ) as resp:
+            if resp.status in (401, 403):
+                error_text = await resp.text()
+                _LOGGER.debug(
+                    "EMS link status auth failed with %s: %s",
+                    resp.status,
+                    error_text,
+                )
+                raise EkzAuthError(
+                    f"EMS link status request unauthorized (HTTP {resp.status})"
+                )
             if resp.status != 200:
                 error_text = await resp.text()
-                _LOGGER.error(
+                _LOGGER.debug(
                     "EMS link status check failed with %s: %s",
                     resp.status,
                     error_text,
                 )
-                _LOGGER.error("Request URL: %s", url)
-                _LOGGER.error("Request params: %s", params)
-                # Don't raise, return error info instead
-                return {
-                    "error": True,
-                    "status": resp.status,
-                    "message": error_text,
-                }
+            resp.raise_for_status()
             data: dict[str, Any] = await resp.json()
 
         _LOGGER.debug("EMS link status response: %s", data)
@@ -301,11 +338,17 @@ class EkzTariffsOAuthApi:
         url = f"{API_BASE}{API_EMS_LINK_STATUS_PATH}"
         headers = await self._get_headers()
 
-        async with self._session.get(url, headers=headers, timeout=30) as resp:
+        async with self._session.get(
+            url, headers=headers, timeout=_REQUEST_TIMEOUT
+        ) as resp:
+            if resp.status in (401, 403):
+                raise EkzAuthError(
+                    f"EMS link status request unauthorized (HTTP {resp.status})"
+                )
             resp.raise_for_status()
             data: dict[str, Any] = await resp.json()
 
         return EMSLinkStatus(
-            is_linked=data.get("is_linked", False),
+            is_linked=bool(data.get("is_linked", False)),
             ems_instance_id=data.get("ems_instance_id"),
         )

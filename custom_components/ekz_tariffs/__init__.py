@@ -3,16 +3,18 @@ from __future__ import annotations
 import datetime as dt
 import logging
 
-from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant, ServiceCall
-from homeassistant.exceptions import ServiceValidationError
+from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ConfigEntryError, ConfigEntryNotReady
 from homeassistant.helpers import config_entry_oauth2_flow
+from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.event import (
     async_track_time_change,
     async_track_time_interval,
 )
+from homeassistant.helpers.typing import ConfigType
 from homeassistant.util import dt as dt_util
 
 from .api import EkzTariffsApi, EkzTariffsOAuthApi
@@ -27,32 +29,39 @@ from .const import (
     CONF_REGIONAL_FEE,
     CONF_TARIFF_NAME,
     DEFAULT_TARIFF_NAME,
+    DEPRECATED_TARIFF_400D,
     DOMAIN,
     FETCH_HOUR,
     FETCH_MINUTE,
+    ISSUE_DEPRECATED_TARIFF_400D,
+    ISSUE_EMS_LINK_REQUIRED,
     OAUTH2_AUTHORIZE,
     OAUTH2_TOKEN,
     PLATFORMS,
     REGIONAL_FEE_NONE,
-    SERVICE_CHECK_EMS_LINK_STATUS,
-    SERVICE_REFRESH,
 )
 from .coordinator import (
+    EkzTariffsBaseCoordinator,
+    EkzTariffsConfigEntry,
     EkzTariffsCoordinator,
     EkzTariffsOAuthCoordinator,
+    EkzTariffsRuntimeData,
     EmsLinkStatusCoordinator,
 )
 from .oauth_impl import EKZOAuth2Implementation
+from .services import async_setup_services
 from .statistics import day_slot_prices
 from .storage import make_store, slots_from_json
 
 _LOGGER = logging.getLogger(__name__)
 
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
+
 RETRY_CHECK_INTERVAL = dt.timedelta(minutes=15)
 
 
 def _needs_retry(
-    coordinator: EkzTariffsCoordinator | EkzTariffsOAuthCoordinator,
+    coordinator: EkzTariffsBaseCoordinator,
     now: dt.datetime,
 ) -> bool:
     """Return True if a failed or incomplete tariff schedule warrants a retry."""
@@ -77,71 +86,27 @@ def _needs_retry(
     return False
 
 
-def _register_services(hass: HomeAssistant, auth_type: str) -> None:
-    """Register domain-wide services once across all config entries."""
-    if not hass.services.has_service(DOMAIN, SERVICE_REFRESH):
-
-        async def _handle_refresh(call: ServiceCall) -> None:
-            entries: dict[str, dict] = hass.data.get(DOMAIN, {})
-            entry_id = call.data.get("entry_id")
-            if entry_id is not None:
-                entry_data = entries.get(entry_id)
-                if entry_data is None:
-                    raise ServiceValidationError(
-                        f"Unknown EKZ Tariffs config entry_id: {entry_id}"
-                    )
-                await entry_data["coordinator"].async_request_refresh()
-                return
-
-            for entry_data in list(entries.values()):
-                await entry_data["coordinator"].async_request_refresh()
-
-        hass.services.async_register(DOMAIN, SERVICE_REFRESH, _handle_refresh)
-
-    if auth_type == AUTH_TYPE_OAUTH and not hass.services.has_service(
-        DOMAIN, SERVICE_CHECK_EMS_LINK_STATUS
-    ):
-
-        async def _handle_check_ems_link_status(call: ServiceCall) -> None:
-            entries: dict[str, dict] = hass.data.get(DOMAIN, {})
-            entry_id = call.data.get("entry_id")
-            if entry_id is not None:
-                entry_data = entries.get(entry_id)
-                if entry_data is None or "ems_coordinator" not in entry_data:
-                    raise ServiceValidationError(
-                        f"Unknown EKZ Tariffs OAuth config entry_id: {entry_id}"
-                    )
-                _LOGGER.info("Checking EMS link status for %s", entry_id)
-                await entry_data["ems_coordinator"].async_request_refresh()
-                return
-
-            for entry_data in list(entries.values()):
-                ems_coord = entry_data.get("ems_coordinator")
-                if ems_coord is not None:
-                    _LOGGER.info("Checking EMS link status")
-                    await ems_coord.async_request_refresh()
-
-        hass.services.async_register(
-            DOMAIN,
-            SERVICE_CHECK_EMS_LINK_STATUS,
-            _handle_check_ems_link_status,
-        )
+async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
+    """Set up the EKZ Dynamic Tariffs integration."""
+    async_setup_services(hass)
+    return True
 
 
-async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+async def async_setup_entry(hass: HomeAssistant, entry: EkzTariffsConfigEntry) -> bool:
     """Set up EKZ Tariffs from a config entry."""
-    auth_type = entry.data.get(CONF_AUTH_TYPE, AUTH_TYPE_PUBLIC)
+    auth_type: str = entry.data.get(CONF_AUTH_TYPE, AUTH_TYPE_PUBLIC)
     store = make_store(hass, entry.entry_id)
-
-    # Register device
     device_registry = dr.async_get(hass)
+    session = async_get_clientsession(hass)
 
-    # Setup based on authentication type
+    coordinator: EkzTariffsBaseCoordinator
+    ems_coordinator: EmsLinkStatusCoordinator | None = None
+
     if auth_type == AUTH_TYPE_OAUTH:
-        # OAuth setup — public-client entries (PKCE, no client_secret) don't
-        # go through Application Credentials, so their implementation must be
+        # Public-client entries (PKCE, no client_secret) don't go through
+        # Application Credentials, so their implementation must be
         # re-registered here on each startup from the stored client_id.
-        public_client_id = entry.data.get(CONF_CLIENT_ID)
+        public_client_id: str | None = entry.data.get(CONF_CLIENT_ID)
         if public_client_id:
             config_entry_oauth2_flow.async_register_implementation(
                 hass,
@@ -156,117 +121,137 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 ),
             )
 
-        implementation = (
-            await config_entry_oauth2_flow.async_get_config_entry_implementation(
-                hass, entry
+        try:
+            implementation = (
+                await config_entry_oauth2_flow.async_get_config_entry_implementation(
+                    hass, entry
+                )
             )
-        )
+        except config_entry_oauth2_flow.ImplementationUnavailableError as err:
+            raise ConfigEntryNotReady(
+                translation_domain=DOMAIN,
+                translation_key="oauth_implementation_unavailable",
+            ) from err
+
         oauth_session = config_entry_oauth2_flow.OAuth2Session(
             hass, entry, implementation
         )
 
-        # Get the EMS instance ID from config entry
-        ems_instance_id = entry.data.get(CONF_EMS_INSTANCE_ID)
+        ems_instance_id: str | None = entry.data.get(CONF_EMS_INSTANCE_ID)
         if not ems_instance_id:
-            _LOGGER.error("No EMS instance ID found in config entry")
-            return False
+            raise ConfigEntryError(
+                translation_domain=DOMAIN,
+                translation_key="missing_ems_instance_id",
+            )
 
-        session = async_get_clientsession(hass)
-        api = EkzTariffsOAuthApi(oauth_session, session)
-        include_vat = entry.data.get(CONF_INCLUDE_VAT, False)
+        oauth_api = EkzTariffsOAuthApi(oauth_session, session)
+        include_vat = bool(entry.data.get(CONF_INCLUDE_VAT, False))
         regional_fee = entry.data.get(CONF_REGIONAL_FEE, REGIONAL_FEE_NONE)
         coordinator = EkzTariffsOAuthCoordinator(
             hass,
-            api,
+            oauth_api,
             store,
             ems_instance_id,
             incl_vat=include_vat,
             regional_fee=regional_fee,
+            config_entry=entry,
         )
 
-        # Create EMS link status coordinator
-        ems_coordinator = EmsLinkStatusCoordinator(hass, api, ems_instance_id)
+        ems_coordinator = EmsLinkStatusCoordinator(
+            hass,
+            oauth_api,
+            ems_instance_id,
+            config_entry=entry,
+        )
 
-        # Add listener to refresh tariff coordinator when EMS linking completes
+        previous_status: str | None = None
+
         def _handle_ems_link_change() -> None:
-            """Trigger tariff refresh when EMS link status changes."""
-            if ems_coordinator.data:
-                previous_status = getattr(
-                    _handle_ems_link_change, "_previous_status", None
-                )
-                current_status = ems_coordinator.data.get("link_status")
-
-                # Refresh tariffs once linking completes (not on link_unavailable)
+            """Trigger tariff refresh when EMS link status transitions to linked."""
+            nonlocal previous_status
+            if ems_coordinator is not None and ems_coordinator.data:
+                current_status: str | None = ems_coordinator.data.get("link_status")
                 if (
                     previous_status == "link_required"
                     and current_status == "link_established"
                 ):
                     _LOGGER.info("EMS linking completed, refreshing tariff data")
                     hass.async_create_task(coordinator.async_request_refresh())
+                previous_status = current_status
 
-                _handle_ems_link_change._previous_status = current_status
+        entry.async_on_unload(
+            ems_coordinator.async_add_listener(_handle_ems_link_change)
+        )
 
-        ems_coordinator.async_add_listener(_handle_ems_link_change)
-
-        device_name = "EKZ Customer Tariff"
-        device = device_registry.async_get_or_create(
+        device_registry.async_get_or_create(
             config_entry_id=entry.entry_id,
             identifiers={(DOMAIN, entry.entry_id)},
-            name=device_name,
+            entry_type=dr.DeviceEntryType.SERVICE,
+            name="EKZ Customer Tariff",
             manufacturer="EKZ",
             model="Dynamic Tariff (OAuth)",
             serial_number=ems_instance_id,
             configuration_url="https://www.ekz.ch/",
         )
 
-        hass.data.setdefault(DOMAIN, {})[entry.entry_id] = {
-            "coordinator": coordinator,
-            "auth_type": AUTH_TYPE_OAUTH,
-            "oauth_session": oauth_session,
-            "tariff_name": None,  # For OAuth, don't populate tariff_name
-            "ems_instance_id": ems_instance_id,
-            "device_id": device.id,
-            "api": api,  # Pass API for EMS link status sensor
-            "ems_coordinator": ems_coordinator,  # Share coordinator with sensors
-        }
+        entry.runtime_data = EkzTariffsRuntimeData(
+            coordinator=coordinator,
+            auth_type=AUTH_TYPE_OAUTH,
+            oauth_session=oauth_session,
+            tariff_name=None,
+            ems_instance_id=ems_instance_id,
+            api=oauth_api,
+            ems_coordinator=ems_coordinator,
+        )
     else:
-        # Public API setup
-        tariff_name = entry.data.get(CONF_TARIFF_NAME, DEFAULT_TARIFF_NAME)
-        include_vat = entry.data.get(CONF_INCLUDE_VAT, False)
+        tariff_name: str = entry.data.get(CONF_TARIFF_NAME, DEFAULT_TARIFF_NAME)
+        include_vat = bool(entry.data.get(CONF_INCLUDE_VAT, False))
         regional_fee = entry.data.get(CONF_REGIONAL_FEE, REGIONAL_FEE_NONE)
-        session = async_get_clientsession(hass)
-        api = EkzTariffsApi(session)
+        public_api = EkzTariffsApi(session)
         coordinator = EkzTariffsCoordinator(
             hass,
-            api,
+            public_api,
             tariff_name,
             store,
             incl_vat=include_vat,
             regional_fee=regional_fee,
+            config_entry=entry,
         )
 
-        device_name = f"EKZ Tariff {tariff_name}"
-        device = device_registry.async_get_or_create(
+        issue_id = f"{ISSUE_DEPRECATED_TARIFF_400D}_{entry.entry_id}"
+        if tariff_name == DEPRECATED_TARIFF_400D:
+            ir.async_create_issue(
+                hass,
+                DOMAIN,
+                issue_id,
+                is_fixable=False,
+                severity=ir.IssueSeverity.WARNING,
+                translation_key=ISSUE_DEPRECATED_TARIFF_400D,
+                translation_placeholders={"tariff_name": tariff_name},
+            )
+        else:
+            ir.async_delete_issue(hass, DOMAIN, issue_id)
+
+        device_registry.async_get_or_create(
             config_entry_id=entry.entry_id,
             identifiers={(DOMAIN, entry.entry_id)},
-            name=device_name,
+            entry_type=dr.DeviceEntryType.SERVICE,
+            name=f"EKZ Tariff {tariff_name}",
             manufacturer="EKZ",
             model=f"Dynamic Tariff ({tariff_name})",
             configuration_url="https://www.ekz.ch/",
         )
 
-        hass.data.setdefault(DOMAIN, {})[entry.entry_id] = {
-            "coordinator": coordinator,
-            "tariff_name": tariff_name,
-            "auth_type": AUTH_TYPE_PUBLIC,
-            "device_id": device.id,
-        }
+        entry.runtime_data = EkzTariffsRuntimeData(
+            coordinator=coordinator,
+            tariff_name=tariff_name,
+            auth_type=AUTH_TYPE_PUBLIC,
+            api=public_api,
+        )
 
-    # Load saved data
+    # Restore cached slots before first refresh so publication_timestamp is preserved
     saved = await store.async_load()
     if saved and "slots" in saved:
-        # Restore the fetch time first so the initial state already carries a
-        # correct publication_timestamp. Absent on caches written before 0.8.0.
         fetched_at = saved.get("fetched_at")
         if fetched_at:
             coordinator.last_fetched = dt_util.parse_datetime(fetched_at)
@@ -274,46 +259,49 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     await coordinator.async_config_entry_first_refresh()
 
-    # Setup scheduled refresh
+    if ems_coordinator is not None:
+        await ems_coordinator.async_config_entry_first_refresh()
+
     async def _scheduled_refresh(_now: dt.datetime) -> None:
         _LOGGER.debug("Scheduled refresh triggered")
         await coordinator.async_request_refresh()
 
-    unsub = async_track_time_change(
-        hass,
-        _scheduled_refresh,
-        hour=FETCH_HOUR,
-        minute=FETCH_MINUTE,
-        second=0,
+    entry.async_on_unload(
+        async_track_time_change(
+            hass,
+            _scheduled_refresh,
+            hour=FETCH_HOUR,
+            minute=FETCH_MINUTE,
+            second=0,
+        )
     )
-    entry.async_on_unload(unsub)
 
     async def _retry_if_incomplete(now: dt.datetime) -> None:
         if _needs_retry(coordinator, now):
             _LOGGER.debug("Tariff data incomplete or previous fetch failed; retrying")
             await coordinator.async_request_refresh()
 
-    unsub_retry = async_track_time_interval(
-        hass,
-        _retry_if_incomplete,
-        RETRY_CHECK_INTERVAL,
+    entry.async_on_unload(
+        async_track_time_interval(
+            hass,
+            _retry_if_incomplete,
+            RETRY_CHECK_INTERVAL,
+        )
     )
-    entry.async_on_unload(unsub_retry)
-
-    _register_services(hass, auth_type)
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True
 
 
-async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+async def async_unload_entry(hass: HomeAssistant, entry: EkzTariffsConfigEntry) -> bool:
     """Unload a config entry."""
-    unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
-    if unload_ok:
-        domain_data: dict[str, dict] = hass.data.get(DOMAIN, {})
-        domain_data.pop(entry.entry_id, None)
-        if not domain_data:
-            hass.services.async_remove(DOMAIN, SERVICE_REFRESH)
-        if not any("ems_coordinator" in d for d in domain_data.values()):
-            hass.services.async_remove(DOMAIN, SERVICE_CHECK_EMS_LINK_STATUS)
-    return unload_ok
+    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: EkzTariffsConfigEntry) -> None:
+    """Clean up repair issues and cached storage when an entry is removed."""
+    ir.async_delete_issue(
+        hass, DOMAIN, f"{ISSUE_DEPRECATED_TARIFF_400D}_{entry.entry_id}"
+    )
+    ir.async_delete_issue(hass, DOMAIN, f"{ISSUE_EMS_LINK_REQUIRED}_{entry.entry_id}")
+    await make_store(hass, entry.entry_id).async_remove()

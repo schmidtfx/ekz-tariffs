@@ -35,7 +35,7 @@ class EKZOAuth2Implementation(config_entry_oauth2_flow.LocalOAuth2Implementation
             hass, domain, client_id, client_secret, authorize_url, token_url
         )
         self._is_public_client = not client_secret
-        self._pkce_code_verifier = (
+        self._pkce_code_verifier: str | None = (
             config_entry_oauth2_flow.LocalOAuth2ImplementationWithPkce.generate_code_verifier()
             if self._is_public_client
             else None
@@ -44,7 +44,7 @@ class EKZOAuth2Implementation(config_entry_oauth2_flow.LocalOAuth2Implementation
     @property
     def extra_authorize_data(self) -> dict[str, Any]:
         """Extra data that needs to be appended to the authorize url."""
-        if not self._is_public_client:
+        if not self._is_public_client or self._pkce_code_verifier is None:
             return {}
         return {
             "code_challenge": config_entry_oauth2_flow.LocalOAuth2ImplementationWithPkce.compute_code_challenge(
@@ -58,7 +58,7 @@ class EKZOAuth2Implementation(config_entry_oauth2_flow.LocalOAuth2Implementation
         credentials = f"{self.client_id}:{self.client_secret}"
         return base64.b64encode(credentials.encode()).decode()
 
-    async def async_resolve_external_data(self, external_data: Any) -> dict:
+    async def async_resolve_external_data(self, external_data: Any) -> dict[str, Any]:
         """Resolve external data to tokens.
 
         Confidential clients authenticate via HTTP Basic auth (EKZ requires
@@ -66,26 +66,27 @@ class EKZOAuth2Implementation(config_entry_oauth2_flow.LocalOAuth2Implementation
         and instead authenticate via PKCE, sending client_id and
         code_verifier in the body.
         """
-        data = {
+        data: dict[str, str] = {
             "grant_type": "authorization_code",
-            "code": external_data["code"],
-            "redirect_uri": external_data["state"]["redirect_uri"],
+            "code": str(external_data["code"]),
+            "redirect_uri": str(external_data["state"]["redirect_uri"]),
         }
         headers = {"Content-Type": "application/x-www-form-urlencoded"}
 
         if self._is_public_client:
             data["client_id"] = self.client_id
-            data["code_verifier"] = self._pkce_code_verifier
+            if self._pkce_code_verifier is not None:
+                data["code_verifier"] = self._pkce_code_verifier
         else:
             headers["Authorization"] = f"Basic {self._encode_credentials()}"
 
         return await self._async_token_request(data, headers)
 
-    async def _async_refresh_token(self, token: dict) -> dict:
+    async def _async_refresh_token(self, token: dict[str, Any]) -> dict[str, Any]:
         """Refresh tokens, using HTTP Basic auth or PKCE depending on client type."""
-        data = {
+        data: dict[str, str] = {
             "grant_type": "refresh_token",
-            "refresh_token": token["refresh_token"],
+            "refresh_token": str(token["refresh_token"]),
         }
         headers = {"Content-Type": "application/x-www-form-urlencoded"}
 
@@ -99,16 +100,17 @@ class EKZOAuth2Implementation(config_entry_oauth2_flow.LocalOAuth2Implementation
 
     async def _async_token_request(
         self, data: dict[str, str], headers: dict[str, str]
-    ) -> dict:
+    ) -> dict[str, Any]:
         """POST a token request and return the decoded JSON response."""
         session = async_get_clientsession(self.hass)
         resp = await session.post(self.token_url, headers=headers, data=data)
         if resp.status != 200:
             error_text = await resp.text()
-            _LOGGER.error(
+            _LOGGER.debug(
                 "Token request failed with %s: %s",
                 resp.status,
                 error_text,
             )
         resp.raise_for_status()
-        return await resp.json()
+        result: dict[str, Any] = await resp.json()
+        return result

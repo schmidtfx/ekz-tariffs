@@ -1,0 +1,103 @@
+{
+  "entity": {
+    "sensor": {
+      "current_price": {
+        "default": "mdi:cash-100"
+      },
+      "feed_in_price": {
+        "default": "mdi:solar-power"
+      },
+      "avg_today": {
+        "default": "mdi:cash-100"
+      },
+      "avg_tomorrow": {
+        "default": "mdi:cash-100"
+      },
+      "lowest_4h_today": {
+        "default": "mdi:arrow-bottom-right"
+      },
+      "lowest_2h_today": {
+        "default": "mdi:arrow-bottom-right"
+      },
+      "highest_4h_today": {
+        "default": "mdi:arrow-top-right"
+      },
+      "highest_2h_today": {
+        "default": "mdi:arrow-top-right"
+      },
+      "lowest_4h_tomorrow": {
+        "default": "mdi:arrow-bottom-right"
+      },
+      "lowest_2h_tomorrow": {
+        "default": "mdi:arrow-bottom-right"
+      },
+      "highest_4h_tomorrow": {
+        "default": "mdi:arrow-top-right"
+      },
+      "highest_2h_tomorrow": {
+        "default": "mdi:arrow-top-right"
+      },
+      "ems_linking_url": {
+        "default": "mdi:link",
+        "state": {
+          "link_required": "mdi:link-plus",
+          "link_unavailable": "mdi:link-off",
+          "linked": "mdi:link-variant"
+        }
+      }
+    },
+    "binary_sensor": {
+      "cheapest_25_percent": {
+        "default": "mdi:cash-check"
+      },
+      "cheapest_10_percent": {
+        "default": "mdi:cash-check"
+      },
+      "cheapest_50_percent": {
+        "default": "mdi:cash-check"
+      },
+      "most_expensive_25_percent": {
+        "default": "mdi:cash-remove"
+      },
+      "most_expensive_10_percent": {
+        "default": "mdi:cash-remove"
+      },
+      "in_cheapest_2h_window": {
+        "default": "mdi:clock-check-outline"
+      },
+      "in_cheapest_4h_window": {
+        "default": "mdi:clock-check-outline"
+      },
+      "in_most_expensive_2h_window": {
+        "default": "mdi:clock-alert-outline"
+      },
+      "in_most_expensive_4h_window": {
+        "default": "mdi:clock-alert-outline"
+      },
+      "vat_included": {
+        "default": "mdi:percent"
+      }
+    },
+    "button": {
+      "refresh_tariffs": {
+        "default": "mdi:refresh"
+      },
+      "check_ems_link_status": {
+        "default": "mdi:link-variant"
+      }
+    },
+    "calendar": {
+      "ekz_tariffs": {
+        "default": "mdi:calendar-clock"
+      }
+    }
+  },
+  "services": {
+    "refresh": {
+      "service": "mdi:refresh"
+    },
+    "check_ems_link_status": {
+      "service": "mdi:link-variant"
+    }
+  }
+}

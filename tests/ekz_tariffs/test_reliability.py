@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from custom_components.ekz_tariffs import _needs_retry
 from custom_components.ekz_tariffs.api import EkzTariffsOAuthApi
+from custom_components.ekz_tariffs.binary_sensor import EkzEmsLinkStatusSensor
 from custom_components.ekz_tariffs.const import (
     API_BASE,
     API_CUSTOMER_TARIFFS_PATH,
@@ -18,13 +19,10 @@ from custom_components.ekz_tariffs.coordinator import (
     EkzTariffsOAuthCoordinator,
     EmsLinkStatusCoordinator,
 )
-from custom_components.ekz_tariffs.sensor import (
-    EkzEmsLinkingUrlSensor,
-    EkzEmsLinkStatusSensor,
-)
+from custom_components.ekz_tariffs.sensor import EkzEmsLinkingUrlSensor
 from custom_components.ekz_tariffs.storage import make_store
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ServiceValidationError
+from homeassistant.exceptions import ConfigEntryAuthFailed, ServiceValidationError
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.update_coordinator import UpdateFailed
 from homeassistant.util import dt as dt_util
@@ -57,8 +55,27 @@ async def test_oauth_coordinator_400_returns_empty(hass: HomeAssistant, aioclien
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("status", [401, 403, 429, 500, 503])
-async def test_oauth_coordinator_non_400_raises_update_failed(
+@pytest.mark.parametrize("status", [401, 403])
+async def test_oauth_coordinator_auth_errors_raise_config_entry_auth_failed(
+    hass: HomeAssistant, aioclient_mock, status: int
+):
+    aioclient_mock.get(
+        f"{API_BASE}{API_CUSTOMER_TARIFFS_PATH}",
+        status=status,
+        json={"error": "Unauthorized."},
+    )
+    api = EkzTariffsOAuthApi(_FakeOAuthSession(), async_get_clientsession(hass))
+    coordinator = EkzTariffsOAuthCoordinator(
+        hass, api, make_store(hass, f"entry-{status}"), "ems-1"
+    )
+
+    with pytest.raises(ConfigEntryAuthFailed):
+        await coordinator._async_update_data()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [429, 500, 503])
+async def test_oauth_coordinator_transient_errors_raise_update_failed(
     hass: HomeAssistant, aioclient_mock, status: int
 ):
     aioclient_mock.get(
@@ -102,8 +119,8 @@ def test_ems_link_status_sensors_handle_all_statuses(
     ems_coord = EmsLinkStatusCoordinator(hass, api=None, ems_instance_id="ems-1")
     ems_coord.data = payload
 
-    status_sensor = EkzEmsLinkStatusSensor(hass, "entry-1", ems_coord)
-    url_sensor = EkzEmsLinkingUrlSensor(hass, "entry-1", ems_coord)
+    status_sensor = EkzEmsLinkStatusSensor("entry-1", ems_coord)
+    url_sensor = EkzEmsLinkingUrlSensor("entry-1", ems_coord)
 
     assert status_sensor.is_on is expected_is_on
     assert url_sensor.native_value == expected_url_state
@@ -169,8 +186,8 @@ async def test_refresh_service_multi_entry_and_entry_id(hass: HomeAssistant):
         assert await hass.config_entries.async_setup(entry_b.entry_id)
         await hass.async_block_till_done()
 
-    coord_a = hass.data[DOMAIN][entry_a.entry_id]["coordinator"]
-    coord_b = hass.data[DOMAIN][entry_b.entry_id]["coordinator"]
+    coord_a = entry_a.runtime_data.coordinator
+    coord_b = entry_b.runtime_data.coordinator
 
     with (
         patch.object(coord_a, "async_request_refresh", new=AsyncMock()) as spy_a,
@@ -194,8 +211,15 @@ async def test_refresh_service_multi_entry_and_entry_id(hass: HomeAssistant):
                 DOMAIN, SERVICE_REFRESH, {"entry_id": "nonexistent"}, blocking=True
             )
 
-    # Unloading one entry keeps service registered; unloading last removes it
+    # Actions stay registered in async_setup; unloaded entries raise ServiceValidationError
     assert await hass.config_entries.async_unload(entry_a.entry_id)
     assert hass.services.has_service(DOMAIN, SERVICE_REFRESH)
+    with pytest.raises(ServiceValidationError):
+        await hass.services.async_call(
+            DOMAIN, SERVICE_REFRESH, {"entry_id": entry_a.entry_id}, blocking=True
+        )
+
     assert await hass.config_entries.async_unload(entry_b.entry_id)
-    assert not hass.services.has_service(DOMAIN, SERVICE_REFRESH)
+    assert hass.services.has_service(DOMAIN, SERVICE_REFRESH)
+    with pytest.raises(ServiceValidationError):
+        await hass.services.async_call(DOMAIN, SERVICE_REFRESH, {}, blocking=True)

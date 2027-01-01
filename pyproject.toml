@@ -9,11 +9,11 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "ekz-tariffs-ha"
 version = "0.1.0"
-description = "Home Assistant custom integration that exposes EKZ dynamic tariffs as a calendar"
-readme = "README.md"
+description = "Home Assistant custom integration that exposes EKZ dynamic tariffs as sensors, binary sensors, a calendar, and buttons"
+readme = "readme.md"
 requires-python = ">=3.12"
 license = { text = "MIT" }
-authors = [{ name = "Your Name" }]
+authors = [{ name = "schmidtfx" }]
 
 # Runtime deps are managed by Home Assistant (manifest.json), not pip.
 # Keep this empty on purpose.
@@ -23,6 +23,7 @@ dependencies = []
 dev = [
   "pytest>=8.0.0",
   "pytest-asyncio>=0.23.0",
+  "pytest-cov>=5.0.0",
   "pytest-homeassistant-custom-component>=0.13.0",
   "ruff>=0.6.0",
   "mypy>=1.10.0",
@@ -58,18 +59,13 @@ ignore = [
 "tests/**" = ["S101"]  # allow assert in tests
 
 [tool.mypy]
-python_version = "3.12"
+python_version = "3.13"
+strict = true
+explicit_package_bases = true
+namespace_packages = true
 warn_unused_configs = true
 warn_return_any = true
 warn_unused_ignores = true
-no_implicit_optional = true
-check_untyped_defs = true
-disallow_untyped_defs = false
-disallow_incomplete_defs = false
-strict_optional = true
-
-# Home Assistant imports are available at runtime in HA but not necessarily in local env.
-# These settings reduce friction for contributors.
 ignore_missing_imports = true
 
 [tool.setuptools]

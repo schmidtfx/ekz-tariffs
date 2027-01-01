@@ -2,34 +2,34 @@ from __future__ import annotations
 
 import contextlib
 import datetime as dt
+from collections.abc import Callable
 from typing import Any
 
-from homeassistant.components.binary_sensor import (
-    BinarySensorDeviceClass,
-    BinarySensorEntity,
-)
 from homeassistant.components.sensor import (
     SensorDeviceClass,
     SensorEntity,
     SensorStateClass,
 )
-from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EntityCategory
-from homeassistant.core import HomeAssistant
-from homeassistant.helpers.entity import DeviceInfo
-from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.event import async_track_point_in_time
 from homeassistant.util import dt as dt_util
 
 from .api import TariffSlot
-from .const import AUTH_TYPE_OAUTH, DOMAIN
-from .coordinator import EmsLinkStatusCoordinator
-from .sensor_cheapest_hours import EkzHoursQuantileSensor
+from .const import AUTH_TYPE_OAUTH
+from .coordinator import (
+    EkzTariffsBaseCoordinator,
+    EkzTariffsConfigEntry,
+    EmsLinkStatusCoordinator,
+)
+from .entity import EkzEmsEntity, EkzTariffsEntity
 from .sensor_daily_average import EkzAverageTodaySensor, EkzAverageTomorrowSensor
-from .sensor_in_window import EkzInConsecutiveWindowSensor
 from .sensor_window_extreme import EkzWindowExtremeSensor
 from .statistics import day_slot_prices
 from .utils import FusedEvent, fuse_slots, next_midnight
+
+PARALLEL_UPDATES = 0
 
 
 def _find_current_slot(slots: list[FusedEvent], now: dt.datetime) -> FusedEvent | None:
@@ -42,11 +42,7 @@ def _find_current_slot(slots: list[FusedEvent], now: dt.datetime) -> FusedEvent 
 def _find_next_boundary(
     slots: list[FusedEvent], now: dt.datetime
 ) -> dt.datetime | None:
-    """
-    Next moment when the price can change:
-    - if currently in a slot: its end
-    - else: the next slot start after now
-    """
+    """Return the next moment when the price can change."""
     cur = _find_current_slot(slots, now)
     if cur:
         return cur.end
@@ -57,39 +53,35 @@ def _find_next_boundary(
     return None
 
 
-class EkzCurrentPriceSensor(SensorEntity):
-    _attr_has_entity_name = True
+class EkzCurrentPriceSensor(EkzTariffsEntity, SensorEntity):
+    """Sensor exposing the current EKZ consumption electricity price."""
+
     _attr_native_unit_of_measurement = "CHF/kWh"
     _attr_state_class = SensorStateClass.MEASUREMENT
-    _attr_icon = "mdi:cash-100"
+    _attr_translation_key = "current_price"
     # ~192 floats that change every 15 min would bloat the recorder database.
     _unrecorded_attributes = frozenset({"raw_today", "raw_tomorrow"})
 
     def __init__(
-        self, hass: HomeAssistant, entry_id: str, tariff_name: str | None, coordinator
+        self,
+        entry_id: str,
+        tariff_name: str | None,
+        coordinator: EkzTariffsBaseCoordinator,
     ) -> None:
-        self.hass = hass
-        self._entry_id = entry_id
-        self._tariff_name = tariff_name
-        self._coordinator = coordinator
+        super().__init__(coordinator, entry_id, tariff_name)
         self._attr_unique_id = f"{entry_id}_current_price"
-        self._attr_name = "Current price"
-        self._unsub_boundary: Any | None = None
-        self._unsub_midnight: Any | None = None
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, entry_id)},
-        )
+        self._unsub_boundary: Callable[[], None] | None = None
+        self._unsub_midnight: Callable[[], None] | None = None
 
     async def async_added_to_hass(self) -> None:
-        self.async_on_remove(
-            self._coordinator.async_add_listener(self._handle_coordinator_update)
-        )
+        await super().async_added_to_hass()
         self._schedule_midnight_update()
-        self._handle_coordinator_update()
+        self._schedule_next_boundary_update()
 
     async def async_will_remove_from_hass(self) -> None:
         self._clear_boundary_timer()
         self._clear_midnight_timer()
+        await super().async_will_remove_from_hass()
 
     def _clear_boundary_timer(self) -> None:
         if self._unsub_boundary:
@@ -121,7 +113,7 @@ class EkzCurrentPriceSensor(SensorEntity):
 
     def _schedule_next_boundary_update(self) -> None:
         self._clear_boundary_timer()
-        slots: list[TariffSlot] = self._coordinator.data or []
+        slots: list[TariffSlot] = self.coordinator.data or []
         now = dt_util.now()
 
         fused_slots = fuse_slots(slots)
@@ -130,7 +122,6 @@ class EkzCurrentPriceSensor(SensorEntity):
             return
 
         async def _on_boundary(_now: dt.datetime) -> None:
-            # Recompute native_value/attributes and then schedule the *next* boundary.
             self.async_write_ha_state()
             self._schedule_next_boundary_update()
 
@@ -138,32 +129,31 @@ class EkzCurrentPriceSensor(SensorEntity):
             self.hass, _on_boundary, next_boundary
         )
 
+    @callback
     def _handle_coordinator_update(self) -> None:
-        # Tariff schedule changed (daily refresh) -> reschedule boundary updates
         self._schedule_next_boundary_update()
-        self.async_write_ha_state()
+        super()._handle_coordinator_update()
 
     @property
     def native_value(self) -> float | None:
-        slots: list[TariffSlot] = self._coordinator.data or []
+        slots: list[TariffSlot] = self.coordinator.data or []
         now = dt_util.now()
         fused_slots = fuse_slots(slots)
         cur = _find_current_slot(fused_slots, now)
         if not cur:
             return None
-        # avoid float noise; keep sensor stable
         return round(cur.price, 6)
 
     def _raw_prices(self, day: dt.date) -> list[float | None]:
-        """15-minute prices for `day`, indexed from local midnight."""
-        slots: list[TariffSlot] = self._coordinator.data or []
+        """Return 15-minute prices for `day`, indexed from local midnight."""
+        slots: list[TariffSlot] = self.coordinator.data or []
         return [
             round(p, 6) if p is not None else None for p in day_slot_prices(slots, day)
         ]
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        slots: list[TariffSlot] = self._coordinator.data or []
+        slots: list[TariffSlot] = self.coordinator.data or []
         now = dt_util.now()
 
         fused_slots = fuse_slots(slots)
@@ -171,7 +161,7 @@ class EkzCurrentPriceSensor(SensorEntity):
         next_boundary = _find_next_boundary(fused_slots, now)
 
         today = dt_util.as_local(now).date()
-        published = getattr(self._coordinator, "last_fetched", None)
+        published = self.coordinator.last_fetched
 
         attrs: dict[str, Any] = {
             "schedule_date": today.isoformat(),
@@ -198,19 +188,22 @@ class EkzCurrentPriceSensor(SensorEntity):
 class EkzFeedInPriceSensor(EkzCurrentPriceSensor):
     """Current feed-in price with the full slot schedule as attribute."""
 
+    _attr_translation_key = "feed_in_price"
     # Not inherited by union: __init_subclass__ reads this attribute directly,
     # so the full set has to be restated here.
     _unrecorded_attributes = frozenset({"raw_today", "raw_tomorrow", "schedule"})
 
     def __init__(
-        self, hass: HomeAssistant, entry_id: str, tariff_name: str | None, coordinator
+        self,
+        entry_id: str,
+        tariff_name: str | None,
+        coordinator: EkzTariffsBaseCoordinator,
     ) -> None:
-        super().__init__(hass, entry_id, tariff_name, coordinator)
+        super().__init__(entry_id, tariff_name, coordinator)
         self._attr_unique_id = f"{entry_id}_feed_in_price"
-        self._attr_name = "Feed-in price"
 
     def _feed_in_slots(self) -> list[TariffSlot]:
-        slots: list[TariffSlot] = self._coordinator.data or []
+        slots: list[TariffSlot] = self.coordinator.data or []
         return [s for s in slots if s.feed_in_chf_per_kwh is not None]
 
     def _next_feed_in_boundary(self, now: dt.datetime) -> dt.datetime | None:
@@ -241,7 +234,7 @@ class EkzFeedInPriceSensor(EkzCurrentPriceSensor):
     def native_value(self) -> float | None:
         now = dt_util.now()
         for slot in self._feed_in_slots():
-            if slot.start <= now < slot.end:
+            if slot.start <= now < slot.end and slot.feed_in_chf_per_kwh is not None:
                 return round(slot.feed_in_chf_per_kwh, 6)
         return None
 
@@ -267,6 +260,7 @@ class EkzFeedInPriceSensor(EkzCurrentPriceSensor):
                     "feed_in_chf_per_kwh": round(s.feed_in_chf_per_kwh, 6),
                 }
                 for s in feed_slots
+                if s.feed_in_chf_per_kwh is not None
             ],
         }
 
@@ -280,44 +274,35 @@ class EkzFeedInPriceSensor(EkzCurrentPriceSensor):
         return attrs
 
 
-class EkzNextChangeSensor(SensorEntity):
-    _attr_has_entity_name = True
+class EkzNextChangeSensor(EkzTariffsEntity, SensorEntity):
+    """Timestamp sensor indicating when the price next changes."""
+
     _attr_device_class = SensorDeviceClass.TIMESTAMP
     _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_translation_key = "next_change"
 
     def __init__(
-        self, hass: HomeAssistant, entry_id: str, tariff_name: str | None, coordinator
+        self,
+        entry_id: str,
+        tariff_name: str | None,
+        coordinator: EkzTariffsBaseCoordinator,
     ) -> None:
-        self.hass = hass
-        self._entry_id = entry_id
-        self._tariff_name = tariff_name
-        self._coordinator = coordinator
-        self._attr_name = "Next change"
+        super().__init__(coordinator, entry_id, tariff_name)
         self._attr_unique_id = f"{entry_id}_next_change"
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, entry_id)},
-        )
-
-    async def async_added_to_hass(self) -> None:
-        self.async_on_remove(self._coordinator.async_add_listener(self._handle_update))
-        self._handle_update()
-
-    def _handle_update(self) -> None:
-        self.async_write_ha_state()
 
     @property
     def native_value(self) -> dt.datetime | None:
-        slots: list[TariffSlot] = self._coordinator.data or []
+        slots: list[TariffSlot] = self.coordinator.data or []
         fused_slots = fuse_slots(slots)
         return _find_next_boundary(fused_slots, dt_util.now())
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        slots: list[TariffSlot] = self._coordinator.data or []
+        slots: list[TariffSlot] = self.coordinator.data or []
         now = dt_util.now()
         fused_slots = fuse_slots(slots)
         cur = _find_current_slot(fused_slots, now)
-        attrs = {
+        attrs: dict[str, Any] = {
             "slot_start": cur.start.isoformat() if cur else None,
             "slot_end": cur.end.isoformat() if cur else None,
         }
@@ -328,148 +313,30 @@ class EkzNextChangeSensor(SensorEntity):
         return attrs
 
 
-class EkzVatIncludedSensor(BinarySensorEntity):
-    """Binary sensor showing if VAT is included in prices."""
-
-    _attr_has_entity_name = True
-    _attr_entity_category = EntityCategory.DIAGNOSTIC
-    _attr_entity_registry_enabled_default = False
-    _attr_icon = "mdi:percent"
-
-    def __init__(self, hass: HomeAssistant, entry_id: str, include_vat: bool) -> None:
-        self.hass = hass
-        self._entry_id = entry_id
-        self._include_vat = include_vat
-        self._attr_unique_id = f"{entry_id}_vat_included"
-        self._attr_name = "VAT included"
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, entry_id)},
-        )
-
-    @property
-    def is_on(self) -> bool:
-        """Return true if VAT is included."""
-        return self._include_vat
-
-    @property
-    def extra_state_attributes(self) -> dict[str, Any]:
-        """Return extra state attributes."""
-        from .const import VAT_RATE
-
-        return {
-            "vat_rate": f"{VAT_RATE * 100:.1f}%",
-            "vat_multiplier": 1 + VAT_RATE if self._include_vat else 1.0,
-        }
-
-
-class EkzEmsLinkStatusSensor(BinarySensorEntity):
-    """Binary sensor showing EMS linking status for OAuth configurations."""
-
-    _attr_has_entity_name = True
-    _attr_device_class = BinarySensorDeviceClass.CONNECTIVITY
-    _attr_entity_category = EntityCategory.DIAGNOSTIC
-
-    def __init__(
-        self, hass: HomeAssistant, entry_id: str, coordinator: EmsLinkStatusCoordinator
-    ) -> None:
-        self.hass = hass
-        self._entry_id = entry_id
-        self._coordinator = coordinator
-        self._attr_unique_id = f"{entry_id}_ems_link_status"
-        self._attr_name = "EMS link status"
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, entry_id)},
-        )
-
-    async def async_added_to_hass(self) -> None:
-        """Fetch initial status when added to hass."""
-        self.async_on_remove(
-            self._coordinator.async_add_listener(self._handle_coordinator_update)
-        )
-        await self._coordinator.async_refresh()
-
-    def _handle_coordinator_update(self) -> None:
-        """Handle updated data from the coordinator."""
-        self.async_write_ha_state()
-
-    async def async_update(self) -> None:
-        """Fetch EMS link status from coordinator."""
-        await self._coordinator.async_request_refresh()
-
-    @property
-    def is_on(self) -> bool | None:
-        """Return true if EMS is linked."""
-        if not self._coordinator.data:
-            return None
-
-        result = self._coordinator.data
-        return (
-            not result.get("error") and result.get("link_status") == "link_established"
-        )
-
-    @property
-    def extra_state_attributes(self) -> dict[str, Any]:
-        """Return extra state attributes."""
-        attrs = {
-            "ems_instance_id": self._coordinator._ems_instance_id,
-        }
-
-        if self._coordinator.data:
-            result = self._coordinator.data
-
-            if result.get("link_status") == "link_required":
-                linking_url = result.get("linking_process_redirect_uri")
-                if linking_url:
-                    attrs["linking_url"] = linking_url
-
-            if result.get("error"):
-                attrs["last_error"] = result.get("message", "Unknown error")
-
-        return attrs
-
-
-class EkzEmsLinkingUrlSensor(SensorEntity):
+class EkzEmsLinkingUrlSensor(EkzEmsEntity, SensorEntity):
     """Sensor showing the EMS linking status with URL in attributes."""
 
-    _attr_has_entity_name = True
+    _attr_device_class = SensorDeviceClass.ENUM
     _attr_entity_category = EntityCategory.DIAGNOSTIC
     _attr_entity_registry_enabled_default = False
-    _attr_icon = "mdi:link"
+    _attr_translation_key = "ems_linking_url"
 
     def __init__(
-        self, hass: HomeAssistant, entry_id: str, coordinator: EmsLinkStatusCoordinator
+        self,
+        entry_id: str,
+        coordinator: EmsLinkStatusCoordinator,
     ) -> None:
-        self.hass = hass
-        self._entry_id = entry_id
-        self._coordinator = coordinator
+        super().__init__(coordinator, entry_id)
         self._attr_unique_id = f"{entry_id}_ems_linking_url"
-        self._attr_name = "EMS linking URL"
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, entry_id)},
-        )
-
-    async def async_added_to_hass(self) -> None:
-        """Fetch initial URL when added to hass."""
-        self.async_on_remove(
-            self._coordinator.async_add_listener(self._handle_coordinator_update)
-        )
-        await self._coordinator.async_refresh()
-
-    def _handle_coordinator_update(self) -> None:
-        """Handle updated data from the coordinator."""
-        self.async_write_ha_state()
-
-    async def async_update(self) -> None:
-        """Fetch EMS linking URL from coordinator."""
-        await self._coordinator.async_request_refresh()
+        self._attr_options = ["link_required", "link_unavailable", "linked"]
 
     @property
     def native_value(self) -> str | None:
         """Return link status."""
-        if not self._coordinator.data:
+        if not self.coordinator.data:
             return None
 
-        result = self._coordinator.data
+        result = self.coordinator.data
         status = result.get("link_status")
         if status == "link_required":
             return "link_required"
@@ -482,11 +349,10 @@ class EkzEmsLinkingUrlSensor(SensorEntity):
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         """Return the linking URL as an attribute."""
-        attrs = {}
+        attrs: dict[str, Any] = {}
 
-        if self._coordinator.data:
-            result = self._coordinator.data
-
+        if self.coordinator.data:
+            result = self.coordinator.data
             if result.get("link_status") == "link_required":
                 linking_url = result.get("linking_process_redirect_uri")
                 if linking_url:
@@ -496,59 +362,55 @@ class EkzEmsLinkingUrlSensor(SensorEntity):
 
     @property
     def available(self) -> bool:
-        """Return True only if there's a linking URL to display."""
-        if not self._coordinator.data:
+        """Return True only when coordinator succeeded and linking is required."""
+        if not super().available or not self.coordinator.data:
             return False
 
-        result = self._coordinator.data
-        return result.get("link_status") == "link_required"
+        return bool(self.coordinator.data.get("link_status") == "link_required")
 
 
-def _mk_windows(hass, entry_id, tariff_name, coordinator, day_offset: int, suffix: str):
-    label = "today" if day_offset == 0 else "tomorrow"
+def _mk_windows(
+    entry_id: str,
+    tariff_name: str | None,
+    coordinator: EkzTariffsBaseCoordinator,
+    day_offset: int,
+    suffix: str,
+) -> list[SensorEntity]:
     return [
         EkzWindowExtremeSensor(
-            hass,
             entry_id,
             tariff_name,
             coordinator,
             day_offset,
             window_minutes=240,
             mode="min",
-            name=f"Lowest 4h window {label}",
             unique_suffix=f"lowest_4h_{suffix}",
         ),
         EkzWindowExtremeSensor(
-            hass,
             entry_id,
             tariff_name,
             coordinator,
             day_offset,
             window_minutes=120,
             mode="min",
-            name=f"Lowest 2h window {label}",
             unique_suffix=f"lowest_2h_{suffix}",
         ),
         EkzWindowExtremeSensor(
-            hass,
             entry_id,
             tariff_name,
             coordinator,
             day_offset,
             window_minutes=240,
             mode="max",
-            name=f"Highest 4h window {label}",
             unique_suffix=f"highest_4h_{suffix}",
         ),
         EkzWindowExtremeSensor(
-            hass,
             entry_id,
             tariff_name,
             coordinator,
             day_offset,
             window_minutes=120,
             mode="max",
-            name=f"Highest 2h window {label}",
             unique_suffix=f"highest_2h_{suffix}",
         ),
     ]
@@ -556,138 +418,34 @@ def _mk_windows(hass, entry_id, tariff_name, coordinator, day_offset: int, suffi
 
 async def async_setup_entry(
     hass: HomeAssistant,
-    entry: ConfigEntry,
-    async_add_entities: AddEntitiesCallback,
+    entry: EkzTariffsConfigEntry,
+    async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
-    data = hass.data[DOMAIN][entry.entry_id]
+    """Set up EKZ Tariffs sensor entities."""
+    runtime_data = entry.runtime_data
+    coordinator = runtime_data.coordinator
+    tariff_name = runtime_data.tariff_name
 
-    entities = [
-        EkzCurrentPriceSensor(
-            hass, entry.entry_id, data["tariff_name"], data["coordinator"]
+    entities: list[SensorEntity] = [
+        EkzCurrentPriceSensor(entry.entry_id, tariff_name, coordinator),
+        EkzFeedInPriceSensor(entry.entry_id, tariff_name, coordinator),
+        EkzNextChangeSensor(entry.entry_id, tariff_name, coordinator),
+        EkzAverageTodaySensor(entry.entry_id, tariff_name, coordinator),
+        EkzAverageTomorrowSensor(entry.entry_id, tariff_name, coordinator),
+        *_mk_windows(
+            entry.entry_id, tariff_name, coordinator, day_offset=0, suffix="today"
         ),
-        EkzFeedInPriceSensor(
-            hass, entry.entry_id, data["tariff_name"], data["coordinator"]
-        ),
-        EkzNextChangeSensor(
-            hass, entry.entry_id, data["tariff_name"], data["coordinator"]
-        ),
-        EkzAverageTodaySensor(
-            hass, entry.entry_id, data["tariff_name"], data["coordinator"]
-        ),
-        EkzAverageTomorrowSensor(
-            hass, entry.entry_id, data["tariff_name"], data["coordinator"]
-        ),
-        # Quantile sensors for cheap hours
-        EkzHoursQuantileSensor(
-            hass,
-            entry.entry_id,
-            data["tariff_name"],
-            data["coordinator"],
-            quantile=0.25,
-            mode="cheapest",
-        ),
-        EkzHoursQuantileSensor(
-            hass,
-            entry.entry_id,
-            data["tariff_name"],
-            data["coordinator"],
-            quantile=0.10,
-            mode="cheapest",
-        ),
-        EkzHoursQuantileSensor(
-            hass,
-            entry.entry_id,
-            data["tariff_name"],
-            data["coordinator"],
-            quantile=0.50,
-            mode="cheapest",
-        ),
-        # Quantile sensors for expensive hours
-        EkzHoursQuantileSensor(
-            hass,
-            entry.entry_id,
-            data["tariff_name"],
-            data["coordinator"],
-            quantile=0.25,
-            mode="most_expensive",
-        ),
-        EkzHoursQuantileSensor(
-            hass,
-            entry.entry_id,
-            data["tariff_name"],
-            data["coordinator"],
-            quantile=0.10,
-            mode="most_expensive",
-        ),
-        # Consecutive window sensors - detect if currently in the cheapest/most expensive consecutive window
-        EkzInConsecutiveWindowSensor(
-            hass,
-            entry.entry_id,
-            data["tariff_name"],
-            data["coordinator"],
-            window_hours=2,
-            mode="cheapest",
-        ),
-        EkzInConsecutiveWindowSensor(
-            hass,
-            entry.entry_id,
-            data["tariff_name"],
-            data["coordinator"],
-            window_hours=4,
-            mode="cheapest",
-        ),
-        EkzInConsecutiveWindowSensor(
-            hass,
-            entry.entry_id,
-            data["tariff_name"],
-            data["coordinator"],
-            window_hours=2,
-            mode="most_expensive",
-        ),
-        EkzInConsecutiveWindowSensor(
-            hass,
-            entry.entry_id,
-            data["tariff_name"],
-            data["coordinator"],
-            window_hours=4,
-            mode="most_expensive",
+        *_mk_windows(
+            entry.entry_id, tariff_name, coordinator, day_offset=1, suffix="tomorrow"
         ),
     ]
 
-    entities += _mk_windows(
-        hass,
-        entry.entry_id,
-        data["tariff_name"],
-        data["coordinator"],
-        day_offset=0,
-        suffix="today",
-    )
-    entities += _mk_windows(
-        hass,
-        entry.entry_id,
-        data["tariff_name"],
-        data["coordinator"],
-        day_offset=1,
-        suffix="tomorrow",
-    )
-
-    # Add VAT included diagnostic sensor
-    from .const import CONF_INCLUDE_VAT
-
-    include_vat = entry.data.get(CONF_INCLUDE_VAT, False)
-    entities.append(EkzVatIncludedSensor(hass, entry.entry_id, include_vat))
-
-    # Add EMS link status and linking URL sensors for OAuth configurations
-    if data.get("auth_type") == AUTH_TYPE_OAUTH:
-        # Use shared coordinator from hass.data
-        ems_coordinator = data.get("ems_coordinator")
-
-        if ems_coordinator:
-            entities.extend(
-                [
-                    EkzEmsLinkStatusSensor(hass, entry.entry_id, ems_coordinator),
-                    EkzEmsLinkingUrlSensor(hass, entry.entry_id, ems_coordinator),
-                ]
-            )
+    if (
+        runtime_data.auth_type == AUTH_TYPE_OAUTH
+        and runtime_data.ems_coordinator is not None
+    ):
+        entities.append(
+            EkzEmsLinkingUrlSensor(entry.entry_id, runtime_data.ems_coordinator)
+        )
 
     async_add_entities(entities, update_before_add=False)

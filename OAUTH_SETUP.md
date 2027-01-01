@@ -474,19 +474,18 @@ Authorization: Bearer <access_token>
 
 **Solutions:**
 - Check token expiration in integration logs
-- Re-authenticate by removing and re-adding the integration
+- Click **Reauthenticate** on the **EKZ Dynamic Tariffs** card under **Settings** → **Devices & services** (Home Assistant triggers this automatically when a 401/403 or token refresh failure occurs)
 - Verify EMS link status is still "linked"
 
 #### 4. Refresh Token Expired
 
-**Symptoms:** Integration stops updating after 30 days
+**Symptoms:** Integration prompts for reauthentication after 30 days or 10 refresh uses
 
 **Cause:** Refresh token has expired or reached maximum uses
 
 **Solution:**
-- Remove the integration configuration
-- Re-add the integration and complete OAuth flow again
-- Consider automating periodic re-authentication reminders
+- Open **Settings** → **Devices & services** and click **Reauthenticate** on the **EKZ Dynamic Tariffs** card
+- Sign in again with your myEKZ account — your entities, customizations, and history are preserved automatically
 
 #### 5. "Invalid Redirect URI"
 

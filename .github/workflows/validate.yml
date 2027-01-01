@@ -10,11 +10,11 @@ on:
 permissions: {}
 
 jobs:
-  validate-hacs:
-    name: HACS
+  validate-marketplace:
+    name: Marketplace
     runs-on: ubuntu-latest
     steps:
-      - name: HACS validation
+      - name: Marketplace validation
         uses: hacs/action@main
         with:
           category: integration
