@@ -1,3 +1,56 @@
+# Version 0.9.0
+
+*Brings Home Assistant Marketplace readiness, Platinum quality scale compliance, 2027 regional tariff clusters, and dual EKZ API v1 + v2 compatibility. Contains breaking changes for binary sensor entity IDs (`sensor.*` → `binary_sensor.*`) and feed-in VAT handling — see Breaking Changes below.*
+
+## Breaking Changes
+
+**Binary sensors moved from `sensor.*` to `binary_sensor.*`** ([#30](../../pull/30))
+
+The 11 binary sensors (the 5 price-quantile sensors, the 4 consecutive-window sensors, `vat_included`, and `ems_link_status`) were previously registered inside `sensor.py` under the `sensor` platform rather than `binary_sensor`. They are now served from a dedicated `binary_sensor` platform (`Platform.BINARY_SENSOR`).
+
+- On first startup after upgrading, the integration automatically migrates existing entity registry entries from `sensor.*` to `binary_sensor.*` — preserving enabled/disabled state, custom names, icons, areas, labels, aliases, categories, and object IDs — and removes the obsolete `sensor.*` entries so no orphans remain.
+- **Action required:** If you have automations, scripts, templates, or dashboards referencing those old `sensor.*` entity IDs, update the domain prefix from `sensor.` to `binary_sensor.`.
+
+**Feed-in prices always exclude VAT** ([#29](../../pull/29))
+
+Private Swiss PV feed-in compensation (`Einspeisevergütung`) is paid without VAT (`exkl. MWST`). `sensor.<entry_name>_feed_in_price` no longer applies the 8.1% VAT multiplier when `include_vat` is enabled; consumption price sensors continue to respect `include_vat` as before.
+
+**Legacy `400D` tariff deprecated in favour of 2027 regional clusters** ([#25](../../pull/25), [#30](../../pull/30))
+
+EKZ's `400D` tariff expired on 2026-12-31 and was replaced by four regional clusters (`400D1`–`400D4`, plus `400D_E` for EKZ Einsiedeln). The default tariff for new Public API setups is now `400F`, and existing `400D` entries raise a Repair issue under **Settings → System → Repairs** prompting you to reconfigure your regional cluster.
+
+## New Features
+
+**EKZ Tariffs API v2 support with automatic v1 fallback** ([#26](../../pull/26), [#24](../../issues/24))
+
+- Targets EKZ API v2 (`/v2/tariffs`, `/v2/customerTariffs`, `/v2/emsLink`) first and automatically falls back to API v1 (`/v1/tariffs`, `/v1/customerTariffs`, `/v1/emsLinkStatus`) whenever `/v2` returns `404`/`410`/`501`, caching the fallback for 12 hours before re-probing so installations transition automatically once EKZ enables v2 in production.
+- Parses both v2 `TariffTypeItem` objects (`CHF/kWh`, including zero and negative feed-in tariffs) and v1 component arrays (`CHF_kWh`), appends v2 metering suffixes (`_directNE7` / `_indirectNE5`, preserving `_E`), and prefers `integrated_complete` on `/v2/customerTariffs` when regional fees are enabled.
+- Unlinks the EMS instance best-effort via `DELETE /v2/emsLink` when removing an OAuth config entry (clean no-op while v1 is active).
+- Exposes the active `api_version` (`"v1"` or `"v2"`) in downloaded diagnostics.
+
+**Home Assistant Marketplace & Platinum Quality Scale** ([#30](../../pull/30))
+
+- Added Marketplace metadata (`categories`, `connectivity`, `quality_scale: platinum`) in `manifest.json`, `quality_scale.yaml` tracking all 54 Bronze/Silver/Gold/Platinum rules, and updated `readme.md` / `OAUTH_SETUP.md` with Marketplace badges and `ha-marketplace:exclude` markers.
+- Added full OAuth **reauthentication** (verifying the OIDC `sub` account ID so signing in with a different myEKZ account aborts safely) and UI **reconfiguration** for both Public API and OAuth entries (automatically reauthorizing when a PKCE `client_id` changes).
+- Added redacted config entry **diagnostics** (`diagnostics.py`), **Repair issues** for deprecated `400D` and unlinked EMS accounts (keeping linking tokens out of repair placeholders), **icon translations** (`icons.json`), and full entity/exception/issue translations in English, German, French, and Italian.
+
+**2027 regional tariff clusters (`400D1`–`400D4`, `400D_E`)** ([#25](../../pull/25))
+
+- Added the 2027 EKZ regional dynamic tariff clusters across config, options, and reconfigure flows.
+
+## Fixes
+
+- **Calendar `tariff_start` event end timestamp** ([#30](../../pull/30)): Fixed `ekz_tariffs_event` emitting `"end": start` instead of `"end": end`.
+- **Boundary updates on `Next change` sensor and calendar** ([#30](../../pull/30)): `EkzNextChangeSensor` now schedules price-boundary timers to update its timestamp and slot attributes without polling or re-fetching, and `EkzTariffsCalendar` refreshes its state on boundary transitions.
+- **Fetch retries, OAuth error handling, and timer cleanup** ([#29](../../pull/29), [#30](../../pull/30)): Added 15-minute retry checks when schedules fail or remain incomplete, proper `ConfigEntryAuthFailed` triggers on expired/revoked tokens (while handling both v1 `400` and v2 `403` unlinked EMS responses cleanly), full `link_unavailable`/error handling on EMS sensors, and cleanup of timers, repair issues, and cached storage on unload/removal.
+
+## Internal
+
+- Migrated from `hass.data[DOMAIN]` to typed `entry.runtime_data` (`EkzTariffsRuntimeData` / `EkzTariffsConfigEntry`), shared base entities (`entity.py`), domain-level action registration (`services.py`), and `PARALLEL_UPDATES` on every platform.
+- Enabled strict `mypy` (`strict = true`) and enforced ≥95% test coverage in CI.
+
+---
+
 # Version 0.8.0
 
 *Adds forward price arrays and min/max timestamps for charting and automations, and fixes day-scoping bugs in the daily statistics. Backward-compatible — all additions are new attributes on existing sensors, and cached tariff data from 0.7.x still loads.*
