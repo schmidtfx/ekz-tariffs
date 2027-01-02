@@ -137,7 +137,7 @@ async def test_oauth_coordinator_transient_errors_raise_update_failed(
 @pytest.mark.parametrize(
     ("payload", "expected_is_on", "expected_url_state", "expected_url_available"),
     [
-        ({"link_status": "link_established"}, True, "linked", False),
+        ({"link_status": "link_established"}, True, "linked", True),
         (
             {
                 "link_status": "link_required",
@@ -147,7 +147,7 @@ async def test_oauth_coordinator_transient_errors_raise_update_failed(
             "link_required",
             True,
         ),
-        ({"link_status": "link_unavailable"}, False, "link_unavailable", False),
+        ({"link_status": "link_unavailable"}, False, "link_unavailable", True),
         ({"error": True, "message": "HTTP 500"}, False, None, False),
     ],
 )

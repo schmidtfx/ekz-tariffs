@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import datetime as dt
 import logging
+import random
 
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
@@ -50,7 +51,7 @@ from .coordinator import (
     EkzTariffsRuntimeData,
     EmsLinkStatusCoordinator,
 )
-from .oauth_impl import EKZOAuth2Implementation
+from .oauth_impl import EKZOAuth2Implementation, pkce_implementation_domain
 from .services import async_setup_services
 from .statistics import day_slot_prices
 from .storage import make_store, slots_from_json
@@ -84,8 +85,8 @@ def _async_migrate_legacy_binary_sensors(
     Earlier versions added BinarySensorEntity classes inside sensor.py, which
     registered them under ``sensor.*``. Transfer user settings (enabled state,
     custom name, icon, area, labels, aliases, categories, hidden state, and
-    object ID) to ``binary_sensor.*`` before setting up platforms, then remove
-    the obsolete ``sensor.*`` registry entries so no orphans remain.
+    object ID) to ``binary_sensor.*``, then remove the obsolete ``sensor.*``
+    registry entries so no orphans remain.
     """
     entity_registry = er.async_get(hass)
     expected_unique_ids = {
@@ -144,6 +145,62 @@ def _async_migrate_legacy_binary_sensors(
         )
 
 
+def _async_register_pkce_implementation(
+    hass: HomeAssistant, entry: EkzTariffsConfigEntry
+) -> None:
+    """Register the per-client PKCE OAuth implementation for a public-client entry."""
+    public_client_id: str | None = entry.data.get(CONF_CLIENT_ID)
+    if not public_client_id:
+        return
+    impl_domain = str(
+        entry.data.get("auth_implementation")
+        or pkce_implementation_domain(public_client_id)
+    )
+    config_entry_oauth2_flow.async_register_implementation(
+        hass,
+        DOMAIN,
+        EKZOAuth2Implementation(
+            hass,
+            impl_domain,
+            public_client_id,
+            "",
+            OAUTH2_AUTHORIZE,
+            OAUTH2_TOKEN,
+        ),
+    )
+
+
+async def async_migrate_entry(
+    hass: HomeAssistant, entry: EkzTariffsConfigEntry
+) -> bool:
+    """Migrate config entries from earlier minor versions."""
+    if entry.version == 1 and entry.minor_version < 2:
+        _LOGGER.debug(
+            "Migrating %s config entry %s from 1.%s to 1.2",
+            DOMAIN,
+            entry.entry_id,
+            entry.minor_version,
+        )
+        _async_migrate_legacy_binary_sensors(hass, entry)
+
+        new_data = dict(entry.data)
+        public_client_id: str | None = new_data.get(CONF_CLIENT_ID)
+        if (
+            public_client_id
+            and new_data.get("auth_implementation") == AUTH_IMPL_PUBLIC_CLIENT
+        ):
+            new_data["auth_implementation"] = pkce_implementation_domain(
+                public_client_id
+            )
+
+        hass.config_entries.async_update_entry(
+            entry,
+            data=new_data,
+            minor_version=2,
+        )
+    return True
+
+
 def _needs_retry(
     coordinator: EkzTariffsBaseCoordinator,
     now: dt.datetime,
@@ -190,20 +247,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: EkzTariffsConfigEntry) -
         # Public-client entries (PKCE, no client_secret) don't go through
         # Application Credentials, so their implementation must be
         # re-registered here on each startup from the stored client_id.
-        public_client_id: str | None = entry.data.get(CONF_CLIENT_ID)
-        if public_client_id:
-            config_entry_oauth2_flow.async_register_implementation(
-                hass,
-                DOMAIN,
-                EKZOAuth2Implementation(
-                    hass,
-                    AUTH_IMPL_PUBLIC_CLIENT,
-                    public_client_id,
-                    "",
-                    OAUTH2_AUTHORIZE,
-                    OAUTH2_TOKEN,
-                ),
-            )
+        _async_register_pkce_implementation(hass, entry)
 
         try:
             implementation = (
@@ -260,7 +304,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: EkzTariffsConfigEntry) -
                     and current_status == "link_established"
                 ):
                     _LOGGER.info("EMS linking completed, refreshing tariff data")
-                    hass.async_create_task(coordinator.async_request_refresh())
+                    entry.async_create_task(
+                        hass,
+                        coordinator.async_request_refresh(),
+                        name=f"{DOMAIN}_{entry.entry_id}_ems_linked_refresh",
+                    )
                 previous_status = current_status
 
         entry.async_on_unload(
@@ -281,7 +329,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: EkzTariffsConfigEntry) -
         entry.runtime_data = EkzTariffsRuntimeData(
             coordinator=coordinator,
             auth_type=AUTH_TYPE_OAUTH,
-            oauth_session=oauth_session,
             tariff_name=None,
             ems_instance_id=ems_instance_id,
             api=oauth_api,
@@ -333,13 +380,19 @@ async def async_setup_entry(hass: HomeAssistant, entry: EkzTariffsConfigEntry) -
             api=public_api,
         )
 
-    # Restore cached slots before first refresh so publication_timestamp is preserved
-    saved = await store.async_load()
-    if saved and "slots" in saved:
-        fetched_at = saved.get("fetched_at")
-        if fetched_at:
-            coordinator.last_fetched = dt_util.parse_datetime(fetched_at)
-        coordinator.async_set_updated_data(slots_from_json(saved["slots"]))
+    # Restore cached slots before first refresh so publication_timestamp is preserved.
+    # Corrupt cache files are logged and ignored so they never block startup.
+    try:
+        saved = await store.async_load()
+        if isinstance(saved, dict) and "slots" in saved:
+            fetched_at = saved.get("fetched_at")
+            if isinstance(fetched_at, str) and fetched_at:
+                coordinator.last_fetched = dt_util.parse_datetime(fetched_at)
+            coordinator.async_set_updated_data(slots_from_json(saved["slots"]))
+    except Exception as err:
+        _LOGGER.warning(
+            "Ignoring corrupt cached tariffs for %s: %s", entry.entry_id, err
+        )
 
     await coordinator.async_config_entry_first_refresh()
 
@@ -350,13 +403,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: EkzTariffsConfigEntry) -
         _LOGGER.debug("Scheduled refresh triggered")
         await coordinator.async_request_refresh()
 
+    # Spread daily 18:30 fetches across a 60-second window to avoid thundering herd.
     entry.async_on_unload(
         async_track_time_change(
             hass,
             _scheduled_refresh,
             hour=FETCH_HOUR,
             minute=FETCH_MINUTE,
-            second=0,
+            second=random.randint(0, 59),
         )
     )
 
@@ -373,7 +427,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: EkzTariffsConfigEntry) -
         )
     )
 
-    _async_migrate_legacy_binary_sensors(hass, entry)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True
 
@@ -399,20 +452,7 @@ async def async_remove_entry(hass: HomeAssistant, entry: EkzTariffsConfigEntry) 
         return
 
     try:
-        public_client_id: str | None = entry.data.get(CONF_CLIENT_ID)
-        if public_client_id:
-            config_entry_oauth2_flow.async_register_implementation(
-                hass,
-                DOMAIN,
-                EKZOAuth2Implementation(
-                    hass,
-                    AUTH_IMPL_PUBLIC_CLIENT,
-                    public_client_id,
-                    "",
-                    OAUTH2_AUTHORIZE,
-                    OAUTH2_TOKEN,
-                ),
-            )
+        _async_register_pkce_implementation(hass, entry)
         implementation = (
             await config_entry_oauth2_flow.async_get_config_entry_implementation(
                 hass, entry

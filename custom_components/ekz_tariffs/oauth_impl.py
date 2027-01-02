@@ -6,11 +6,21 @@ import base64
 import logging
 from typing import Any
 
+from aiohttp import ClientTimeout
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import config_entry_oauth2_flow
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
+from .const import AUTH_IMPL_PUBLIC_CLIENT
+
 _LOGGER = logging.getLogger(__name__)
+
+_TOKEN_REQUEST_TIMEOUT = ClientTimeout(total=30)
+
+
+def pkce_implementation_domain(client_id: str) -> str:
+    """Return a per-client_id implementation key so multiple PKCE entries don't collide."""
+    return f"{AUTH_IMPL_PUBLIC_CLIENT}_{client_id}"
 
 
 class EKZOAuth2Implementation(config_entry_oauth2_flow.LocalOAuth2Implementation):
@@ -103,14 +113,19 @@ class EKZOAuth2Implementation(config_entry_oauth2_flow.LocalOAuth2Implementation
     ) -> dict[str, Any]:
         """POST a token request and return the decoded JSON response."""
         session = async_get_clientsession(self.hass)
-        resp = await session.post(self.token_url, headers=headers, data=data)
-        if resp.status != 200:
-            error_text = await resp.text()
-            _LOGGER.debug(
-                "Token request failed with %s: %s",
-                resp.status,
-                error_text,
-            )
-        resp.raise_for_status()
-        result: dict[str, Any] = await resp.json()
-        return result
+        async with session.post(
+            self.token_url,
+            headers=headers,
+            data=data,
+            timeout=_TOKEN_REQUEST_TIMEOUT,
+        ) as resp:
+            if resp.status != 200:
+                error_text = await resp.text()
+                _LOGGER.debug(
+                    "Token request failed with %s: %s",
+                    resp.status,
+                    error_text,
+                )
+            resp.raise_for_status()
+            result: dict[str, Any] = await resp.json()
+            return result

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import pytest
 from custom_components.ekz_tariffs.const import (
-    AUTH_IMPL_PUBLIC_CLIENT,
     AUTH_TYPE_OAUTH,
     CONF_AUTH_TYPE,
     CONF_CLIENT_ID,
@@ -11,7 +10,10 @@ from custom_components.ekz_tariffs.const import (
     OAUTH_CLIENT_TYPE_CONFIDENTIAL,
     OAUTH_CLIENT_TYPE_PUBLIC,
 )
-from custom_components.ekz_tariffs.oauth_impl import EKZOAuth2Implementation
+from custom_components.ekz_tariffs.oauth_impl import (
+    EKZOAuth2Implementation,
+    pkce_implementation_domain,
+)
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import config_entry_oauth2_flow
@@ -68,8 +70,9 @@ async def test_public_client_id_registers_implementation(
     )
 
     impls = await config_entry_oauth2_flow.async_get_implementations(hass, DOMAIN)
-    assert AUTH_IMPL_PUBLIC_CLIENT in impls
-    impl = impls[AUTH_IMPL_PUBLIC_CLIENT]
+    expected_key = pkce_implementation_domain("test-public-client")
+    assert expected_key in impls
+    impl = impls[expected_key]
     assert isinstance(impl, EKZOAuth2Implementation)
     # client_id must be stripped (leading/trailing whitespace)
     assert impl.client_id == "test-public-client"

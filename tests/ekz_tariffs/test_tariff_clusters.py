@@ -125,7 +125,13 @@ async def test_public_options_flow_switches_400d_to_cluster(hass: HomeAssistant)
     schema_keys = {k.schema for k in result["data_schema"].schema}
     assert CONF_TARIFF_NAME in schema_keys
 
-    with patch.object(hass.config_entries, "async_reload", return_value=True) as reload:
+    with (
+        patch(
+            "custom_components.ekz_tariffs.api.EkzTariffsApi.fetch_tariffs",
+            return_value=[],
+        ),
+        patch.object(hass.config_entries, "async_reload", return_value=True) as reload,
+    ):
         result = await hass.config_entries.options.async_configure(
             result["flow_id"],
             {
@@ -138,6 +144,8 @@ async def test_public_options_flow_switches_400d_to_cluster(hass: HomeAssistant)
     assert result["type"] == FlowResultType.CREATE_ENTRY
     assert entry.data[CONF_TARIFF_NAME] == "400D2"
     assert entry.data[CONF_INCLUDE_VAT] is True
+    assert entry.title == "EKZ 400D2"
+    assert entry.unique_id == f"{DOMAIN}_public_400D2"
     reload.assert_awaited_once_with(entry.entry_id)
 
 

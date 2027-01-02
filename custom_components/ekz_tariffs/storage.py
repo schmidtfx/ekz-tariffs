@@ -23,23 +23,43 @@ def slots_to_json(slots: list[TariffSlot]) -> list[dict[str, Any]]:
     ]
 
 
-def slots_from_json(raw: list[dict[str, Any]]) -> list[TariffSlot]:
+def slots_from_json(raw: Any) -> list[TariffSlot]:
+    """Deserialize cached tariff slots, skipping malformed entries."""
+    if not isinstance(raw, list):
+        return []
+
     out: list[TariffSlot] = []
     for item in raw:
-        start = dt_util.parse_datetime(item["start"])
-        end = dt_util.parse_datetime(item["end"])
+        if not isinstance(item, dict):
+            continue
+        raw_start = item.get("start")
+        raw_end = item.get("end")
+        raw_price = item.get("price")
+        if (
+            not isinstance(raw_start, str)
+            or not isinstance(raw_end, str)
+            or raw_price is None
+        ):
+            continue
+        start = dt_util.parse_datetime(raw_start)
+        end = dt_util.parse_datetime(raw_end)
         if start is None or end is None:
             continue
-        feed_in = item.get("feed_in")
+        try:
+            price = float(raw_price)
+            feed_in_raw = item.get("feed_in")
+            feed_in = float(feed_in_raw) if feed_in_raw is not None else None
+        except (TypeError, ValueError):
+            continue
         out.append(
             TariffSlot(
                 start=dt_util.as_local(start),
                 end=dt_util.as_local(end),
-                price_chf_per_kwh=float(item["price"]),
-                feed_in_chf_per_kwh=float(feed_in) if feed_in is not None else None,
+                price_chf_per_kwh=price,
+                feed_in_chf_per_kwh=feed_in,
             )
         )
-    out.sort(key=lambda s: s.start)
+    out.sort(key=lambda s: dt_util.as_utc(s.start))
     return out
 
 

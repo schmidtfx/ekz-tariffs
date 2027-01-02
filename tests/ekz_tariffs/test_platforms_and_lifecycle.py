@@ -221,20 +221,11 @@ async def test_api_edge_cases_and_oauth_endpoints(
     with pytest.raises(aiohttp.ClientResponseError):
         await oauth_api.check_ems_link_status("ems-1", "https://redir")
 
-    # fetch_ems_link_status 200 and 403
-    aioclient_mock.clear_requests()
-    aioclient_mock.get(
-        f"{API_BASE}{API_EMS_LINK_PATH}",
-        json={"link_status": "link_established", "ems_instance_id": "ems-1"},
-    )
-    status = await oauth_api.fetch_ems_link_status()
-    assert status.is_linked is True
-    assert status.ems_instance_id == "ems-1"
-
+    # check_ems_link_status 403 also raises EkzAuthError
     aioclient_mock.clear_requests()
     aioclient_mock.get(f"{API_BASE}{API_EMS_LINK_PATH}", status=403)
     with pytest.raises(EkzAuthError):
-        await oauth_api.fetch_ems_link_status()
+        await oauth_api.check_ems_link_status("ems-1", "https://redir")
 
     # Token refresh 400 -> EkzAuthError; 500 -> propagates ClientResponseError
     req_info = aiohttp.RequestInfo(

@@ -11,11 +11,10 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.event import async_track_point_in_time
 from homeassistant.util import dt as dt_util
 
-from .api import TariffSlot
 from .const import EVENT_TARIFF_START, EVENT_TYPE
 from .coordinator import EkzTariffsBaseCoordinator, EkzTariffsConfigEntry
 from .entity import EkzTariffsEntity
-from .utils import FusedEvent, fuse_slots
+from .utils import FusedEvent, fuse_slots, slot_contains
 
 PARALLEL_UPDATES = 0
 
@@ -53,10 +52,10 @@ class EkzTariffsCalendar(EkzTariffsEntity, CalendarEntity):
 
     def _schedule_callbacks(self) -> None:
         self._clear_scheduled_callbacks()
-        now = dt_util.now()
+        now_utc = dt_util.as_utc(dt_util.now())
 
         for fe in self._fused:
-            if fe.start <= now:
+            if dt_util.as_utc(fe.start) <= now_utc:
                 continue
 
             def _make_cb(
@@ -83,8 +82,7 @@ class EkzTariffsCalendar(EkzTariffsEntity, CalendarEntity):
             self._unsubs.append(unsub)
 
     def _rebuild_events(self) -> None:
-        slots: list[TariffSlot] = self.coordinator.data or []
-        self._fused = fuse_slots(slots)
+        self._fused = fuse_slots(self.coordinator.data or [])
 
         events: list[CalendarEvent] = []
         for idx, fe in enumerate(self._fused):
@@ -119,30 +117,34 @@ class EkzTariffsCalendar(EkzTariffsEntity, CalendarEntity):
     @property
     def event(self) -> CalendarEvent | None:
         now = dt_util.now()
+        now_utc = dt_util.as_utc(now)
         for ev in self._events:
             if isinstance(ev.start, dt.datetime) and isinstance(ev.end, dt.datetime):
-                if ev.start <= now < ev.end:
+                if slot_contains(ev.start, ev.end, now):
                     return ev
-                if ev.start > now:
+                if dt_util.as_utc(ev.start) > now_utc:
                     return ev
         return None
 
     async def async_get_events(
         self, hass: HomeAssistant, start_date: dt.datetime, end_date: dt.datetime
     ) -> list[CalendarEvent]:
-        out: list[CalendarEvent] = []
+        start_utc = dt_util.as_utc(start_date)
+        end_utc = dt_util.as_utc(end_date)
+        out: list[tuple[dt.datetime, CalendarEvent]] = []
         for ev in self._events:
             if not isinstance(ev.start, dt.datetime) or not isinstance(
                 ev.end, dt.datetime
             ):
                 continue
-            if ev.end <= start_date:
+            ev_start_utc = dt_util.as_utc(ev.start)
+            if dt_util.as_utc(ev.end) <= start_utc:
                 continue
-            if ev.start >= end_date:
+            if ev_start_utc >= end_utc:
                 continue
-            out.append(ev)
-        out.sort(key=lambda e: e.start)
-        return out
+            out.append((ev_start_utc, ev))
+        out.sort(key=lambda item: item[0])
+        return [ev for _, ev in out]
 
 
 async def async_setup_entry(

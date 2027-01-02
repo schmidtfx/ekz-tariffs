@@ -12,7 +12,7 @@ from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 
 from .const import DOMAIN, SERVICE_CHECK_EMS_LINK_STATUS, SERVICE_REFRESH
-from .coordinator import EkzTariffsConfigEntry
+from .coordinator import EkzTariffsConfigEntry, EmsLinkStatusCoordinator
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -87,18 +87,20 @@ def async_setup_services(hass: HomeAssistant) -> None:
 
     async def _handle_check_ems_link_status(call: ServiceCall) -> None:
         entry_id: str | None = call.data.get(ATTR_ENTRY_ID)
+        targets: list[tuple[EkzTariffsConfigEntry, EmsLinkStatusCoordinator]]
         if entry_id is not None:
             entry = _get_loaded_entry(hass, entry_id)
-            if entry.runtime_data.ems_coordinator is None:
+            ems_coordinator = entry.runtime_data.ems_coordinator
+            if ems_coordinator is None:
                 raise ServiceValidationError(
                     translation_domain=DOMAIN,
                     translation_key="not_oauth_entry",
                     translation_placeholders={"entry_id": entry_id},
                 )
-            targets = [entry]
+            targets = [(entry, ems_coordinator)]
         else:
             targets = [
-                entry
+                (entry, entry.runtime_data.ems_coordinator)
                 for entry in _get_loaded_entries(hass)
                 if entry.runtime_data.ems_coordinator is not None
             ]
@@ -109,9 +111,7 @@ def async_setup_services(hass: HomeAssistant) -> None:
                 )
 
         failures: list[str] = []
-        for entry in targets:
-            ems_coordinator = entry.runtime_data.ems_coordinator
-            assert ems_coordinator is not None
+        for entry, ems_coordinator in targets:
             _LOGGER.debug("Checking EMS link status for %s", entry.entry_id)
             await ems_coordinator.async_request_refresh()
             if not ems_coordinator.last_update_success:
