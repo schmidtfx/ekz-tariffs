@@ -593,3 +593,73 @@ def test_unrecorded_attributes_for_recorder_hygiene(hass: HomeAssistant) -> None
     assert {"raw_today", "raw_tomorrow"}.issubset(
         EkzCurrentPriceSensor._unrecorded_attributes
     )
+
+
+@pytest.mark.asyncio
+async def test_regional_fee_selector_round_trip_and_hassfest_keys(
+    hass: HomeAssistant,
+) -> None:
+    """Lowercase selector keys satisfy Hassfest and map to/from canonical API fee names."""
+    import json
+    import pathlib
+    import re
+
+    hassfest_key_re = re.compile(r"^[a-z0-9](?:[a-z0-9-_]*[a-z0-9])?$")
+    trans_dir = (
+        pathlib.Path(__file__).resolve().parents[2]
+        / "custom_components"
+        / "ekz_tariffs"
+        / "translations"
+    )
+
+    def _walk_keys(obj: dict) -> list[str]:
+        keys: list[str] = []
+        for k, v in obj.items():
+            keys.append(k)
+            if isinstance(v, dict):
+                keys.extend(_walk_keys(v))
+        return keys
+
+    for lang in ("en", "de", "fr", "it"):
+        data = json.loads((trans_dir / f"{lang}.json").read_text(encoding="utf-8"))
+        for key in _walk_keys(data):
+            assert hassfest_key_re.match(key), (
+                f"Invalid Hassfest key {key!r} in {lang}.json"
+            )
+
+    # Existing entry with canonical mixed-case API regional fee opens & updates cleanly
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="EKZ 400F",
+        version=1,
+        minor_version=2,
+        data={
+            CONF_AUTH_TYPE: AUTH_TYPE_PUBLIC,
+            CONF_TARIFF_NAME: "400F",
+            CONF_INCLUDE_VAT: False,
+            CONF_REGIONAL_FEE: "regional_fees_lt500MWh_ZH",
+        },
+        unique_id=f"{DOMAIN}_public_400F",
+    )
+    entry.add_to_hass(hass)
+
+    res = await hass.config_entries.options.async_init(entry.entry_id)
+    assert res["type"] == FlowResultType.FORM
+    with (
+        patch(
+            "custom_components.ekz_tariffs.api.EkzTariffsApi.fetch_tariffs",
+            return_value=[],
+        ) as mock_fetch,
+        patch.object(hass.config_entries, "async_reload", return_value=True),
+    ):
+        res = await hass.config_entries.options.async_configure(
+            res["flow_id"],
+            {
+                CONF_TARIFF_NAME: "400F",
+                CONF_INCLUDE_VAT: True,
+                CONF_REGIONAL_FEE: "regional_fees_gt500mwh_zh",
+            },
+        )
+    assert res["type"] == FlowResultType.CREATE_ENTRY
+    assert entry.data[CONF_REGIONAL_FEE] == "regional_fees_gt500MWh_ZH"
+    assert mock_fetch.await_args.kwargs["regional_fee"] == "regional_fees_gt500MWh_ZH"
