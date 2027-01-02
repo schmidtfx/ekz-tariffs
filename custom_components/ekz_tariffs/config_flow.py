@@ -90,13 +90,22 @@ TARIFF_SELECTOR = SelectSelector(
     )
 )
 
+_REGIONAL_FEE_OPTION_TO_API: dict[str, str] = {
+    fee.lower(): fee for fee in REGIONAL_FEE_CHOICES
+}
+
 REGIONAL_FEE_SELECTOR = SelectSelector(
     SelectSelectorConfig(
-        options=REGIONAL_FEE_CHOICES,
+        options=list(_REGIONAL_FEE_OPTION_TO_API),
         mode=SelectSelectorMode.DROPDOWN,
         translation_key="regional_fee",
     )
 )
+
+
+def _regional_fee_from_option(option: str) -> str:
+    """Map a lowercase selector option key back to the canonical EKZ API identifier."""
+    return _REGIONAL_FEE_OPTION_TO_API.get(option.lower(), option)
 
 
 def _decode_jwt_sub(raw_token: Any) -> str | None:
@@ -189,7 +198,7 @@ def _public_tariff_schema(
             vol.Required(CONF_TARIFF_NAME, default=tariff_name): TARIFF_SELECTOR,
             vol.Optional(CONF_INCLUDE_VAT, default=include_vat): bool,
             vol.Optional(
-                CONF_REGIONAL_FEE, default=regional_fee
+                CONF_REGIONAL_FEE, default=regional_fee.lower()
             ): REGIONAL_FEE_SELECTOR,
         }
     )
@@ -336,7 +345,9 @@ class EkzTariffsConfigFlow(
         if user_input is not None:
             tariff_name: str = user_input[CONF_TARIFF_NAME]
             include_vat = bool(user_input.get(CONF_INCLUDE_VAT, False))
-            regional_fee = str(user_input.get(CONF_REGIONAL_FEE, REGIONAL_FEE_NONE))
+            regional_fee = _regional_fee_from_option(
+                str(user_input.get(CONF_REGIONAL_FEE, REGIONAL_FEE_NONE))
+            )
 
             await self.async_set_unique_id(f"{DOMAIN}_public_{tariff_name}")
             self._abort_if_unique_id_configured()
@@ -411,7 +422,9 @@ class EkzTariffsConfigFlow(
         if user_input is not None:
             tariff_name: str = user_input[CONF_TARIFF_NAME]
             include_vat = bool(user_input.get(CONF_INCLUDE_VAT, False))
-            regional_fee = str(user_input.get(CONF_REGIONAL_FEE, REGIONAL_FEE_NONE))
+            regional_fee = _regional_fee_from_option(
+                str(user_input.get(CONF_REGIONAL_FEE, REGIONAL_FEE_NONE))
+            )
             new_unique_id = f"{DOMAIN}_public_{tariff_name}"
 
             if new_unique_id != reconfigure_entry.unique_id and any(
@@ -697,7 +710,9 @@ class EkzTariffsOptionsFlow(config_entries.OptionsFlow):
 
             if auth_type != AUTH_TYPE_OAUTH and CONF_TARIFF_NAME in user_input:
                 tariff_name = str(user_input[CONF_TARIFF_NAME])
-                regional_fee = str(user_input[CONF_REGIONAL_FEE])
+                regional_fee = _regional_fee_from_option(
+                    str(user_input[CONF_REGIONAL_FEE])
+                )
                 candidate_unique_id = f"{DOMAIN}_public_{tariff_name}"
                 if candidate_unique_id != self.config_entry.unique_id and any(
                     existing.unique_id == candidate_unique_id
@@ -714,6 +729,7 @@ class EkzTariffsOptionsFlow(config_entries.OptionsFlow):
                     )
                     if not errors:
                         updated_data[CONF_TARIFF_NAME] = tariff_name
+                        updated_data[CONF_REGIONAL_FEE] = regional_fee
                         new_title = f"EKZ {tariff_name}"
                         new_unique_id = candidate_unique_id
 

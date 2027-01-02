@@ -151,10 +151,10 @@
     "regional_fee": {
       "options": {
         "none": "None",
-        "regional_fees_lt500MWh_ZH": "Canton Zurich (< 500 MWh/yr)",
-        "regional_fees_gt500MWh_ZH": "Canton Zurich (> 500 MWh/yr)",
-        "regional_fees_Menzingen": "Menzingen",
-        "regional_fees_Einsiedeln": "Einsiedeln"
+        "regional_fees_lt500mwh_zh": "Canton Zurich (< 500 MWh/yr)",
+        "regional_fees_gt500mwh_zh": "Canton Zurich (> 500 MWh/yr)",
+        "regional_fees_menzingen": "Menzingen",
+        "regional_fees_einsiedeln": "Einsiedeln"
       }
     }
   },
