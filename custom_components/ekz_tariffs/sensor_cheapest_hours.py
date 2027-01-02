@@ -2,22 +2,19 @@
 
 from __future__ import annotations
 
-import contextlib
 import datetime as dt
-from collections.abc import Callable
 from typing import Any, Literal
 
 from homeassistant.components.binary_sensor import BinarySensorEntity
-from homeassistant.core import callback
-from homeassistant.helpers.event import async_track_point_in_time
 from homeassistant.util import dt as dt_util
 
 from .api import TariffSlot
 from .coordinator import EkzTariffsBaseCoordinator
-from .entity import EkzTariffsEntity
+from .entity import EkzScheduledTariffsEntity
+from .utils import next_hour_utc
 
 
-class EkzHoursQuantileSensor(EkzTariffsEntity, BinarySensorEntity):
+class EkzHoursQuantileSensor(EkzScheduledTariffsEntity, BinarySensorEntity):
     """Binary sensor that indicates if the current hour is in a specific price quantile of today."""
 
     _attr_entity_registry_enabled_default = False
@@ -46,71 +43,41 @@ class EkzHoursQuantileSensor(EkzTariffsEntity, BinarySensorEntity):
 
         self._attr_unique_id = f"{entry_id}_{key}"
         self._attr_translation_key = key
-        self._unsub_boundary: Callable[[], None] | None = None
 
-    async def async_added_to_hass(self) -> None:
-        await super().async_added_to_hass()
-        self._schedule_next_update()
-
-    async def async_will_remove_from_hass(self) -> None:
-        self._clear_boundary_timer()
-        await super().async_will_remove_from_hass()
-
-    def _clear_boundary_timer(self) -> None:
-        if self._unsub_boundary:
-            with contextlib.suppress(Exception):
-                self._unsub_boundary()
-            self._unsub_boundary = None
-
-    def _schedule_next_update(self) -> None:
-        """Schedule next update at the start of the next hour."""
-        self._clear_boundary_timer()
-        now = dt_util.now()
-
-        next_hour = (now + dt.timedelta(hours=1)).replace(
-            minute=0, second=0, microsecond=0
-        )
-
-        async def _on_hour_change(_now: dt.datetime) -> None:
-            self.async_write_ha_state()
-            self._schedule_next_update()
-
-        self._unsub_boundary = async_track_point_in_time(
-            self.hass, _on_hour_change, next_hour
-        )
-
-    @callback
-    def _handle_coordinator_update(self) -> None:
-        """Handle coordinator update - reschedule and update state."""
-        self._schedule_next_update()
-        super()._handle_coordinator_update()
+    def _next_boundary_time(self) -> dt.datetime:
+        """Schedule next update at the next exact UTC top-of-hour (DST-safe)."""
+        return next_hour_utc(dt_util.now())
 
     def _get_today_slots(
         self, slots: list[TariffSlot], now: dt.datetime
     ) -> list[TariffSlot]:
-        """Get all slots for today (from midnight to next midnight)."""
-        today_start = dt_util.start_of_local_day(now)
-        today_end = today_start + dt.timedelta(days=1)
+        """Get all slots for today using UTC bounds (DST-safe)."""
+        today = dt_util.as_local(now).date()
+        today_start_utc = dt_util.as_utc(dt_util.start_of_local_day(today))
+        today_end_utc = dt_util.as_utc(
+            dt_util.start_of_local_day(today + dt.timedelta(days=1))
+        )
 
         return [
             slot
             for slot in slots
-            if slot.start >= today_start and slot.start < today_end
+            if today_start_utc <= dt_util.as_utc(slot.start) < today_end_utc
         ]
 
-    def _calculate_hourly_prices(self, slots: list[TariffSlot]) -> dict[int, float]:
-        """Calculate the average price for each hour of the day (0-23)."""
-        hourly_prices: dict[int, list[float]] = {}
+    def _calculate_hourly_prices_by_slot(
+        self, slots: list[TariffSlot]
+    ) -> dict[tuple[int, int], float]:
+        """Calculate average price per (local hour, fold) so fall-back hours stay distinct."""
+        hourly_prices: dict[tuple[int, int], list[float]] = {}
 
         for slot in slots:
-            hour = slot.start.hour
-            hourly_prices.setdefault(hour, []).append(slot.price_chf_per_kwh)
+            local_start = dt_util.as_local(slot.start)
+            key = (local_start.hour, local_start.fold)
+            hourly_prices.setdefault(key, []).append(slot.price_chf_per_kwh)
 
-        return {
-            hour: sum(prices) / len(prices) for hour, prices in hourly_prices.items()
-        }
+        return {key: sum(prices) / len(prices) for key, prices in hourly_prices.items()}
 
-    def _get_quantile_price(self, hourly_prices: dict[int, float]) -> float | None:
+    def _get_quantile_price(self, hourly_prices: dict[Any, float]) -> float | None:
         """Calculate the quantile price from hourly prices."""
         if not hourly_prices:
             return None
@@ -133,22 +100,22 @@ class EkzHoursQuantileSensor(EkzTariffsEntity, BinarySensorEntity):
         if not slots:
             return None
 
-        now = dt_util.now()
-        current_hour = now.hour
+        now = dt_util.as_local(dt_util.now())
+        current_key = (now.hour, now.fold)
 
         today_slots = self._get_today_slots(slots, now)
         if not today_slots:
             return None
 
-        hourly_prices = self._calculate_hourly_prices(today_slots)
-        if current_hour not in hourly_prices:
+        hourly_prices = self._calculate_hourly_prices_by_slot(today_slots)
+        if current_key not in hourly_prices:
             return None
 
         threshold_price = self._get_quantile_price(hourly_prices)
         if threshold_price is None:
             return None
 
-        current_price = hourly_prices[current_hour]
+        current_price = hourly_prices[current_key]
         if self._mode == "cheapest":
             return current_price <= threshold_price
         return current_price >= threshold_price
@@ -157,8 +124,9 @@ class EkzHoursQuantileSensor(EkzTariffsEntity, BinarySensorEntity):
     def extra_state_attributes(self) -> dict[str, Any]:
         """Return extra state attributes."""
         slots: list[TariffSlot] = self.coordinator.data or []
-        now = dt_util.now()
+        now = dt_util.as_local(dt_util.now())
         current_hour = now.hour
+        current_key = (current_hour, now.fold)
         percent = int(self._quantile * 100)
 
         attrs: dict[str, Any] = {
@@ -177,33 +145,35 @@ class EkzHoursQuantileSensor(EkzTariffsEntity, BinarySensorEntity):
         if not today_slots:
             return attrs
 
-        hourly_prices = self._calculate_hourly_prices(today_slots)
+        hourly_prices = self._calculate_hourly_prices_by_slot(today_slots)
         threshold_price = self._get_quantile_price(hourly_prices)
 
-        if current_hour in hourly_prices:
-            attrs["current_hour_price"] = round(hourly_prices[current_hour], 6)
+        if current_key in hourly_prices:
+            attrs["current_hour_price"] = round(hourly_prices[current_key], 6)
 
         if threshold_price is not None:
             attrs[f"threshold_price_{percent}th_percentile"] = round(threshold_price, 6)
 
+        # Keep hourly_prices keyed by hour 0-23 for backward compatibility with attributes.
         attrs["hourly_prices"] = {
-            hour: round(price, 6) for hour, price in sorted(hourly_prices.items())
+            hour: round(price, 6)
+            for (hour, _fold), price in sorted(hourly_prices.items())
         }
 
         if threshold_price is not None:
             if self._mode == "cheapest":
-                matching_hours = [
+                matching_hours = {
                     hour
-                    for hour, price in hourly_prices.items()
+                    for (hour, _fold), price in hourly_prices.items()
                     if price <= threshold_price
-                ]
+                }
                 attrs["cheap_hours"] = sorted(matching_hours)
             else:
-                matching_hours = [
+                matching_hours = {
                     hour
-                    for hour, price in hourly_prices.items()
+                    for (hour, _fold), price in hourly_prices.items()
                     if price >= threshold_price
-                ]
+                }
                 attrs["expensive_hours"] = sorted(matching_hours)
 
         return attrs

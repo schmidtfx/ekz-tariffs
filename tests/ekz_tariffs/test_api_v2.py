@@ -357,7 +357,7 @@ async def test_oauth_v2_falls_back_to_v1_for_tariffs_and_ems_link(
     )
     aioclient_mock.get(
         f"{API_BASE_V1}{API_EMS_LINK_STATUS_PATH}",
-        json={"is_linked": True, "ems_instance_id": "ems-1"},
+        json={"link_status": "link_established", "ems_instance_id": "ems-1"},
     )
 
     api = EkzTariffsOAuthApi(_FakeOAuthSession(), async_get_clientsession(hass))
@@ -367,9 +367,9 @@ async def test_oauth_v2_falls_back_to_v1_for_tariffs_and_ems_link(
     assert slots[0].price_chf_per_kwh == 0.23
 
     # Subsequent EMS check goes directly to v1 emsLinkStatus without probing v2
-    link_status = await api.fetch_ems_link_status()
-    assert link_status.is_linked is True
-    assert link_status.ems_instance_id == "ems-1"
+    link_status = await api.check_ems_link_status("ems-1", "https://cb")
+    assert link_status["link_status"] == "link_established"
+    assert link_status["ems_instance_id"] == "ems-1"
 
     # Unlink is a clean no-op while v1 is active
     unlink_res = await api.unlink_ems("ems-1")

@@ -128,6 +128,34 @@
           "regional_fee": "Optionally include municipal or regional fee surcharges."
         }
       }
+    },
+    "error": {
+      "already_configured": "This configuration is already set up",
+      "cannot_connect": "Failed to connect to EKZ API",
+      "unknown": "Unexpected error occurred"
+    }
+  },
+  "selector": {
+    "auth_type": {
+      "options": {
+        "public": "Public API (select tariff manually)",
+        "oauth": "Customer Account (OAuth - personalized tariffs)"
+      }
+    },
+    "oauth_client_type": {
+      "options": {
+        "confidential": "Confidential (Client ID + Client Secret)",
+        "public": "Public / PKCE (Client ID only)"
+      }
+    },
+    "regional_fee": {
+      "options": {
+        "none": "None",
+        "regional_fees_lt500MWh_ZH": "Canton Zurich (< 500 MWh/yr)",
+        "regional_fees_gt500MWh_ZH": "Canton Zurich (> 500 MWh/yr)",
+        "regional_fees_Menzingen": "Menzingen",
+        "regional_fees_Einsiedeln": "Einsiedeln"
+      }
     }
   },
   "application_credentials": {

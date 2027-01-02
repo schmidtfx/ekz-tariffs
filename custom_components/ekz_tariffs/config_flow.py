@@ -12,13 +12,18 @@ import voluptuous as vol
 from aiohttp import ClientError
 from homeassistant import config_entries
 from homeassistant.config_entries import ConfigFlowResult
+from homeassistant.core import HomeAssistant
 from homeassistant.helpers import config_entry_oauth2_flow
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.selector import (
+    SelectSelector,
+    SelectSelectorConfig,
+    SelectSelectorMode,
+)
 from homeassistant.util import dt as dt_util
 
 from .api import EkzAuthError, EkzTariffsApi, EkzTariffsOAuthApi
 from .const import (
-    AUTH_IMPL_PUBLIC_CLIENT,
     AUTH_TYPE_OAUTH,
     AUTH_TYPE_PUBLIC,
     CONF_ACCOUNT_ID,
@@ -40,7 +45,7 @@ from .const import (
     REGIONAL_FEE_NONE,
 )
 from .coordinator import EkzTariffsConfigEntry
-from .oauth_impl import EKZOAuth2Implementation
+from .oauth_impl import EKZOAuth2Implementation, pkce_implementation_domain
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -61,6 +66,37 @@ TARIFF_CHOICES = [
     "16L",
     "16LS",
 ]
+
+AUTH_TYPE_SELECTOR = SelectSelector(
+    SelectSelectorConfig(
+        options=[AUTH_TYPE_PUBLIC, AUTH_TYPE_OAUTH],
+        mode=SelectSelectorMode.LIST,
+        translation_key="auth_type",
+    )
+)
+
+OAUTH_CLIENT_TYPE_SELECTOR = SelectSelector(
+    SelectSelectorConfig(
+        options=[OAUTH_CLIENT_TYPE_CONFIDENTIAL, OAUTH_CLIENT_TYPE_PUBLIC],
+        mode=SelectSelectorMode.LIST,
+        translation_key="oauth_client_type",
+    )
+)
+
+TARIFF_SELECTOR = SelectSelector(
+    SelectSelectorConfig(
+        options=TARIFF_CHOICES,
+        mode=SelectSelectorMode.DROPDOWN,
+    )
+)
+
+REGIONAL_FEE_SELECTOR = SelectSelector(
+    SelectSelectorConfig(
+        options=REGIONAL_FEE_CHOICES,
+        mode=SelectSelectorMode.DROPDOWN,
+        translation_key="regional_fee",
+    )
+)
 
 
 def _decode_jwt_sub(raw_token: Any) -> str | None:
@@ -111,6 +147,54 @@ def _entry_account_id(entry: config_entries.ConfigEntry[Any]) -> str | None:
     return None
 
 
+async def _async_test_public_api(
+    hass: HomeAssistant,
+    tariff_name: str,
+    include_vat: bool,
+    regional_fee: str,
+) -> dict[str, str]:
+    """Test connectivity against the EKZ public tariff API."""
+    errors: dict[str, str] = {}
+    session = async_get_clientsession(hass)
+    api = EkzTariffsApi(session)
+    today = dt_util.as_local(dt_util.now()).date()
+    start = dt_util.start_of_local_day(today)
+    end = dt_util.start_of_local_day(today + dt.timedelta(days=1))
+
+    try:
+        await api.fetch_tariffs(
+            tariff_name=tariff_name,
+            start=start,
+            end=end,
+            incl_vat=include_vat,
+            regional_fee=regional_fee,
+        )
+    except (ClientError, TimeoutError):
+        errors["base"] = "cannot_connect"
+    except Exception:
+        _LOGGER.exception("Unexpected error testing EKZ public API")
+        errors["base"] = "unknown"
+
+    return errors
+
+
+def _public_tariff_schema(
+    tariff_name: str = DEFAULT_TARIFF_NAME,
+    include_vat: bool = False,
+    regional_fee: str = REGIONAL_FEE_NONE,
+) -> vol.Schema:
+    """Build the shared public API tariff configuration schema."""
+    return vol.Schema(
+        {
+            vol.Required(CONF_TARIFF_NAME, default=tariff_name): TARIFF_SELECTOR,
+            vol.Optional(CONF_INCLUDE_VAT, default=include_vat): bool,
+            vol.Optional(
+                CONF_REGIONAL_FEE, default=regional_fee
+            ): REGIONAL_FEE_SELECTOR,
+        }
+    )
+
+
 class _TempOAuthSession:
     """Minimal OAuth session wrapper used during config-flow EMS linking."""
 
@@ -125,12 +209,21 @@ class _TempOAuthSession:
         return None
 
 
-class OAuth2FlowHandler(
+class EkzTariffsConfigFlow(
     config_entry_oauth2_flow.AbstractOAuth2FlowHandler, domain=DOMAIN
 ):
     """Config flow to handle EKZ OAuth2 and Public API authentication."""
 
     DOMAIN = DOMAIN
+    VERSION = 1
+    MINOR_VERSION = 2
+
+    @staticmethod
+    def async_get_options_flow(
+        config_entry: EkzTariffsConfigEntry,
+    ) -> EkzTariffsOptionsFlow:
+        """Get the options flow for this handler."""
+        return EkzTariffsOptionsFlow()
 
     def __init__(self) -> None:
         """Initialize the config flow handler."""
@@ -153,38 +246,19 @@ class OAuth2FlowHandler(
             "scope": " ".join(OAUTH2_SCOPES),
         }
 
-    async def _async_test_public_api(
-        self,
-        tariff_name: str,
-        include_vat: bool,
-        regional_fee: str,
-    ) -> dict[str, str]:
-        """Test connectivity against the EKZ public tariff API."""
-        errors: dict[str, str] = {}
-        session = async_get_clientsession(self.hass)
-        api = EkzTariffsApi(session)
-        now = dt_util.now()
-        today = dt_util.as_local(now).date()
-        start = dt_util.start_of_local_day(
-            dt_util.as_local(dt.datetime.combine(today, dt.time.min))
+    def _register_pkce_flow_impl(self, client_id: str) -> EKZOAuth2Implementation:
+        """Register a per-client PKCE implementation and bind it to this flow."""
+        impl = EKZOAuth2Implementation(
+            self.hass,
+            pkce_implementation_domain(client_id),
+            client_id,
+            "",
+            OAUTH2_AUTHORIZE,
+            OAUTH2_TOKEN,
         )
-        end = start + dt.timedelta(days=1)
-
-        try:
-            await api.fetch_tariffs(
-                tariff_name=tariff_name,
-                start=start,
-                end=end,
-                incl_vat=include_vat,
-                regional_fee=regional_fee,
-            )
-        except (ClientError, TimeoutError):
-            errors["base"] = "cannot_connect"
-        except Exception:
-            _LOGGER.exception("Unexpected error testing EKZ public API")
-            errors["base"] = "unknown"
-
-        return errors
+        config_entry_oauth2_flow.async_register_implementation(self.hass, DOMAIN, impl)
+        self.flow_impl = impl
+        return impl
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
@@ -199,14 +273,9 @@ class OAuth2FlowHandler(
         if user_input is None:
             schema = vol.Schema(
                 {
-                    vol.Required(CONF_AUTH_TYPE, default=AUTH_TYPE_PUBLIC): vol.In(
-                        {
-                            AUTH_TYPE_PUBLIC: "Public API (select tariff manually)",
-                            AUTH_TYPE_OAUTH: (
-                                "Customer Account (OAuth - personalized tariffs)"
-                            ),
-                        }
-                    ),
+                    vol.Required(
+                        CONF_AUTH_TYPE, default=AUTH_TYPE_PUBLIC
+                    ): AUTH_TYPE_SELECTOR,
                 }
             )
             return self.async_show_form(step_id="auth_type", data_schema=schema)
@@ -227,16 +296,7 @@ class OAuth2FlowHandler(
                     vol.Required(
                         CONF_OAUTH_CLIENT_TYPE,
                         default=OAUTH_CLIENT_TYPE_CONFIDENTIAL,
-                    ): vol.In(
-                        {
-                            OAUTH_CLIENT_TYPE_CONFIDENTIAL: (
-                                "Confidential (Client ID + Client Secret)"
-                            ),
-                            OAUTH_CLIENT_TYPE_PUBLIC: (
-                                "Public / PKCE (Client ID only)"
-                            ),
-                        }
-                    ),
+                    ): OAUTH_CLIENT_TYPE_SELECTOR,
                 }
             )
             return self.async_show_form(step_id="oauth_client_type", data_schema=schema)
@@ -256,18 +316,7 @@ class OAuth2FlowHandler(
                 errors[CONF_CLIENT_ID] = "invalid_client_id"
             else:
                 self._public_client_id = client_id
-                impl = EKZOAuth2Implementation(
-                    self.hass,
-                    AUTH_IMPL_PUBLIC_CLIENT,
-                    client_id,
-                    "",
-                    OAUTH2_AUTHORIZE,
-                    OAUTH2_TOKEN,
-                )
-                config_entry_oauth2_flow.async_register_implementation(
-                    self.hass, DOMAIN, impl
-                )
-                self.flow_impl = impl
+                self._register_pkce_flow_impl(client_id)
                 return await self.async_step_auth()
 
         schema = vol.Schema({vol.Required(CONF_CLIENT_ID): str})
@@ -280,30 +329,20 @@ class OAuth2FlowHandler(
     async def async_step_public_config(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Handle public API configuration."""
+        """Handle public API tariff configuration."""
         errors: dict[str, str] = {}
-        schema = vol.Schema(
-            {
-                vol.Required(CONF_TARIFF_NAME, default=DEFAULT_TARIFF_NAME): vol.In(
-                    TARIFF_CHOICES
-                ),
-                vol.Optional(CONF_INCLUDE_VAT, default=False): bool,
-                vol.Optional(CONF_REGIONAL_FEE, default=REGIONAL_FEE_NONE): vol.In(
-                    REGIONAL_FEE_CHOICES
-                ),
-            }
-        )
+        schema = _public_tariff_schema()
 
         if user_input is not None:
             tariff_name: str = user_input[CONF_TARIFF_NAME]
             include_vat = bool(user_input.get(CONF_INCLUDE_VAT, False))
-            regional_fee: str = user_input.get(CONF_REGIONAL_FEE, REGIONAL_FEE_NONE)
+            regional_fee = str(user_input.get(CONF_REGIONAL_FEE, REGIONAL_FEE_NONE))
 
             await self.async_set_unique_id(f"{DOMAIN}_public_{tariff_name}")
             self._abort_if_unique_id_configured()
 
-            errors = await self._async_test_public_api(
-                tariff_name, include_vat, regional_fee
+            errors = await _async_test_public_api(
+                self.hass, tariff_name, include_vat, regional_fee
             )
             if not errors:
                 return self.async_create_entry(
@@ -341,18 +380,7 @@ class OAuth2FlowHandler(
         public_client_id: str | None = reauth_entry.data.get(CONF_CLIENT_ID)
         if public_client_id:
             self._public_client_id = public_client_id
-            impl = EKZOAuth2Implementation(
-                self.hass,
-                AUTH_IMPL_PUBLIC_CLIENT,
-                public_client_id,
-                "",
-                OAUTH2_AUTHORIZE,
-                OAUTH2_TOKEN,
-            )
-            config_entry_oauth2_flow.async_register_implementation(
-                self.hass, DOMAIN, impl
-            )
-            self.flow_impl = impl
+            self._register_pkce_flow_impl(public_client_id)
             return await self.async_step_auth()
 
         return await self.async_step_pick_implementation()
@@ -374,16 +402,10 @@ class OAuth2FlowHandler(
         current_regional_fee = str(
             reconfigure_entry.data.get(CONF_REGIONAL_FEE, REGIONAL_FEE_NONE)
         )
-        schema = vol.Schema(
-            {
-                vol.Required(CONF_TARIFF_NAME, default=current_tariff): vol.In(
-                    TARIFF_CHOICES
-                ),
-                vol.Optional(CONF_INCLUDE_VAT, default=current_include_vat): bool,
-                vol.Optional(CONF_REGIONAL_FEE, default=current_regional_fee): vol.In(
-                    REGIONAL_FEE_CHOICES
-                ),
-            }
+        schema = _public_tariff_schema(
+            tariff_name=current_tariff,
+            include_vat=current_include_vat,
+            regional_fee=current_regional_fee,
         )
 
         if user_input is not None:
@@ -399,8 +421,8 @@ class OAuth2FlowHandler(
             ):
                 return self.async_abort(reason="already_configured")
 
-            errors = await self._async_test_public_api(
-                tariff_name, include_vat, regional_fee
+            errors = await _async_test_public_api(
+                self.hass, tariff_name, include_vat, regional_fee
             )
             if not errors:
                 return self.async_update_reload_and_abort(
@@ -468,18 +490,7 @@ class OAuth2FlowHandler(
                 if client_id_changed:
                     self._reconfigure_updates = data_updates
                     self._public_client_id = data_updates[CONF_CLIENT_ID]
-                    impl = EKZOAuth2Implementation(
-                        self.hass,
-                        AUTH_IMPL_PUBLIC_CLIENT,
-                        data_updates[CONF_CLIENT_ID],
-                        "",
-                        OAUTH2_AUTHORIZE,
-                        OAUTH2_TOKEN,
-                    )
-                    config_entry_oauth2_flow.async_register_implementation(
-                        self.hass, DOMAIN, impl
-                    )
-                    self.flow_impl = impl
+                    self._register_pkce_flow_impl(data_updates[CONF_CLIENT_ID])
                     return await self.async_step_auth()
 
                 return self.async_update_reload_and_abort(
@@ -639,42 +650,14 @@ class OAuth2FlowHandler(
         )
 
 
-class EkzTariffsConfigFlow(OAuth2FlowHandler, config_entries.ConfigFlow, domain=DOMAIN):
-    """Handle a config flow for EKZ Tariffs."""
-
-    VERSION = 1
-
-    @staticmethod
-    def async_get_options_flow(
-        config_entry: EkzTariffsConfigEntry,
-    ) -> EkzTariffsOptionsFlow:
-        """Get the options flow for this handler."""
-        return EkzTariffsOptionsFlow()
-
-
 class EkzTariffsOptionsFlow(config_entries.OptionsFlow):
     """Handle options flow for EKZ Tariffs integration."""
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Manage the options."""
-        if user_input is not None:
-            updated_data: dict[str, Any] = {
-                **self.config_entry.data,
-                CONF_INCLUDE_VAT: user_input[CONF_INCLUDE_VAT],
-                CONF_REGIONAL_FEE: user_input[CONF_REGIONAL_FEE],
-            }
-            if CONF_TARIFF_NAME in user_input:
-                updated_data[CONF_TARIFF_NAME] = user_input[CONF_TARIFF_NAME]
-
-            self.hass.config_entries.async_update_entry(
-                self.config_entry,
-                data=updated_data,
-            )
-            await self.hass.config_entries.async_reload(self.config_entry.entry_id)
-            return self.async_create_entry(title="", data={})
-
+        """Manage the options, staying consistent with reconfigure."""
+        errors: dict[str, str] = {}
         current_include_vat = bool(self.config_entry.data.get(CONF_INCLUDE_VAT, False))
         auth_type = self.config_entry.data.get(CONF_AUTH_TYPE)
         current_regional_fee = self.config_entry.data.get(
@@ -697,16 +680,57 @@ class EkzTariffsOptionsFlow(config_entries.OptionsFlow):
             current_tariff_name: str = self.config_entry.data.get(
                 CONF_TARIFF_NAME, DEFAULT_TARIFF_NAME
             )
-            schema = vol.Schema(
-                {
-                    vol.Required(CONF_TARIFF_NAME, default=current_tariff_name): vol.In(
-                        TARIFF_CHOICES
-                    ),
-                    vol.Optional(CONF_INCLUDE_VAT, default=current_include_vat): bool,
-                    vol.Optional(
-                        CONF_REGIONAL_FEE, default=current_regional_fee
-                    ): vol.In(REGIONAL_FEE_CHOICES),
-                }
+            schema = _public_tariff_schema(
+                tariff_name=current_tariff_name,
+                include_vat=current_include_vat,
+                regional_fee=str(current_regional_fee),
             )
 
-        return self.async_show_form(step_id="init", data_schema=schema)
+        if user_input is not None:
+            updated_data: dict[str, Any] = {
+                **self.config_entry.data,
+                CONF_INCLUDE_VAT: bool(user_input[CONF_INCLUDE_VAT]),
+                CONF_REGIONAL_FEE: user_input[CONF_REGIONAL_FEE],
+            }
+            new_title = self.config_entry.title
+            new_unique_id = self.config_entry.unique_id
+
+            if auth_type != AUTH_TYPE_OAUTH and CONF_TARIFF_NAME in user_input:
+                tariff_name = str(user_input[CONF_TARIFF_NAME])
+                regional_fee = str(user_input[CONF_REGIONAL_FEE])
+                candidate_unique_id = f"{DOMAIN}_public_{tariff_name}"
+                if candidate_unique_id != self.config_entry.unique_id and any(
+                    existing.unique_id == candidate_unique_id
+                    and existing.entry_id != self.config_entry.entry_id
+                    for existing in self.hass.config_entries.async_entries(DOMAIN)
+                ):
+                    errors["base"] = "already_configured"
+                else:
+                    errors = await _async_test_public_api(
+                        self.hass,
+                        tariff_name,
+                        bool(user_input[CONF_INCLUDE_VAT]),
+                        regional_fee,
+                    )
+                    if not errors:
+                        updated_data[CONF_TARIFF_NAME] = tariff_name
+                        new_title = f"EKZ {tariff_name}"
+                        new_unique_id = candidate_unique_id
+
+            if not errors:
+                self.hass.config_entries.async_update_entry(
+                    self.config_entry,
+                    title=new_title,
+                    unique_id=new_unique_id,
+                    data=updated_data,
+                )
+                await self.hass.config_entries.async_reload(self.config_entry.entry_id)
+                return self.async_create_entry(title="", data={})
+
+            schema = self.add_suggested_values_to_schema(schema, user_input)
+
+        return self.async_show_form(
+            step_id="init",
+            data_schema=schema,
+            errors=errors,
+        )

@@ -6,12 +6,11 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any
 
-from aiohttp import ClientError, ClientResponseError
+from aiohttp import ClientResponseError
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers import issue_registry as ir
-from homeassistant.helpers.config_entry_oauth2_flow import OAuth2Session
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
@@ -38,7 +37,6 @@ class EkzTariffsRuntimeData:
     tariff_name: str | None = None
     ems_instance_id: str | None = None
     ems_coordinator: EmsLinkStatusCoordinator | None = None
-    oauth_session: OAuth2Session | None = None
     api: EkzTariffsApi | EkzTariffsOAuthApi | None = None
 
 
@@ -89,12 +87,6 @@ class EmsLinkStatusCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 translation_domain=DOMAIN,
                 translation_key="auth_expired",
             ) from err
-        except (ClientError, TimeoutError) as err:
-            raise UpdateFailed(
-                translation_domain=DOMAIN,
-                translation_key="ems_status_failed",
-                translation_placeholders={"error": str(err)},
-            ) from err
         except Exception as err:
             raise UpdateFailed(
                 translation_domain=DOMAIN,
@@ -143,12 +135,11 @@ class EkzTariffsBaseCoordinator(DataUpdateCoordinator[list[TariffSlot]]):
         self.last_fetched: dt.datetime | None = None
 
     def _current_fetch_range(self) -> tuple[dt.datetime, dt.datetime]:
-        now = dt_util.now()
-        today = dt_util.as_local(now).date()
-        start = dt_util.start_of_local_day(
-            dt_util.as_local(dt.datetime.combine(today, dt.time.min))
+        today = dt_util.as_local(dt_util.now()).date()
+        return (
+            dt_util.start_of_local_day(today),
+            dt_util.start_of_local_day(today + timedelta(days=2)),
         )
-        return start, start + timedelta(days=2)
 
     async def _async_save_slots(self, slots: list[TariffSlot]) -> None:
         self.last_fetched = dt_util.now()

@@ -65,7 +65,7 @@ def daily_stats(slots: list[TariffSlot], day: dt.date) -> DailyStats:
     slots_count = 0
     vals: list[float] = []
 
-    for s in sorted(slots, key=lambda s: s.start):
+    for s in sorted(slots, key=lambda s: dt_util.as_utc(s.start)):
         a = max(dt_util.as_utc(s.start), start)
         b = min(dt_util.as_utc(s.end), end)
 
@@ -129,7 +129,7 @@ def bucket_prices(
     slots: list[TariffSlot], day: dt.date
 ) -> tuple[list[float | None], dt.datetime]:
     day_start, day_end = _day_range_local(day)
-    slots_sorted = sorted(slots, key=lambda s: s.start)
+    slots_sorted = sorted(slots, key=lambda s: dt_util.as_utc(s.start))
 
     # Walk the day in UTC. Comparing or incrementing datetimes that share the
     # same ZoneInfo falls back to wall-clock arithmetic, which would silently

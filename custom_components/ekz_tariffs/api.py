@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass, replace
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Literal, Protocol
 
-from aiohttp import ClientResponseError, ClientSession, ClientTimeout
+from aiohttp import ClientResponse, ClientResponseError, ClientSession, ClientTimeout
 from homeassistant.util import dt as dt_util
 
 from .const import (
@@ -89,22 +90,6 @@ class TariffSlot:
     feed_in_chf_per_kwh: float | None = None
 
 
-@dataclass(frozen=True)
-class CustomerTariff:
-    """Customer-specific tariff information."""
-
-    tariff_name: str
-    metering_point_id: str | None = None
-
-
-@dataclass(frozen=True)
-class EMSLinkStatus:
-    """EMS link status information."""
-
-    is_linked: bool
-    ems_instance_id: str | None = None
-
-
 class _EkzApiBase:
     """Shared v2-first with automatic v1 fallback state for EKZ API clients."""
 
@@ -139,6 +124,56 @@ class _EkzApiBase:
         self._detected_version = "v1"
         self._v2_retry_after = dt_util.utcnow() + V2_FALLBACK_TTL
 
+    async def _get_json_with_fallback(
+        self,
+        *,
+        v2_url: str,
+        v2_params: dict[str, str] | None,
+        v1_url: str,
+        v1_params: dict[str, str] | None,
+        headers: dict[str, str] | None = None,
+        on_response: Callable[[ClientResponse, ApiVersion], Awaitable[None]]
+        | None = None,
+    ) -> dict[str, Any]:
+        """GET v2 first and fall back to v1 on 404/410/501."""
+        if self._should_try_v2():
+            async with self._session.get(
+                v2_url,
+                params=v2_params,
+                headers=headers,
+                timeout=_REQUEST_TIMEOUT,
+            ) as resp:
+                if (
+                    resp.status in V2_UNAVAILABLE_STATUSES
+                    and self._forced_version != "v2"
+                ):
+                    _LOGGER.debug(
+                        "EKZ API v2 endpoint %s unavailable (HTTP %s); falling back to v1",
+                        v2_url,
+                        resp.status,
+                    )
+                else:
+                    if on_response is not None:
+                        await on_response(resp, "v2")
+                    resp.raise_for_status()
+                    self._mark_v2_active()
+                    data_v2: dict[str, Any] = await resp.json()
+                    return data_v2
+
+        async with self._session.get(
+            v1_url,
+            params=v1_params,
+            headers=headers,
+            timeout=_REQUEST_TIMEOUT,
+        ) as resp:
+            if on_response is not None:
+                await on_response(resp, "v1")
+            resp.raise_for_status()
+            if self._forced_version != "v1":
+                self._mark_v1_fallback()
+            data_v1: dict[str, Any] = await resp.json()
+            return data_v1
+
 
 class EkzTariffsApi(_EkzApiBase):
     """API client for EKZ public tariffs (v2 with automatic v1 fallback)."""
@@ -155,39 +190,12 @@ class EkzTariffsApi(_EkzApiBase):
             "start_timestamp": start.isoformat(timespec="seconds"),
             "end_timestamp": end.isoformat(timespec="seconds"),
         }
-
-        if self._should_try_v2():
-            v2_url = f"{API_BASE_V2}{API_TARIFFS_PATH}"
-            async with self._session.get(
-                v2_url,
-                params={"tariff_name": v2_tariff_name, **base_params},
-                timeout=_REQUEST_TIMEOUT,
-            ) as resp:
-                if (
-                    resp.status in V2_UNAVAILABLE_STATUSES
-                    and self._forced_version != "v2"
-                ):
-                    _LOGGER.debug(
-                        "EKZ API v2 tariffs endpoint unavailable (HTTP %s); falling back to v1",
-                        resp.status,
-                    )
-                else:
-                    resp.raise_for_status()
-                    self._mark_v2_active()
-                    data_v2: dict[str, Any] = await resp.json()
-                    return data_v2
-
-        v1_url = f"{API_BASE_V1}{API_TARIFFS_PATH}"
-        async with self._session.get(
-            v1_url,
-            params={"tariff_name": v1_tariff_name, **base_params},
-            timeout=_REQUEST_TIMEOUT,
-        ) as resp:
-            resp.raise_for_status()
-            if self._forced_version != "v1":
-                self._mark_v1_fallback()
-            data_v1: dict[str, Any] = await resp.json()
-            return data_v1
+        return await self._get_json_with_fallback(
+            v2_url=f"{API_BASE_V2}{API_TARIFFS_PATH}",
+            v2_params={"tariff_name": v2_tariff_name, **base_params},
+            v1_url=f"{API_BASE_V1}{API_TARIFFS_PATH}",
+            v1_params={"tariff_name": v1_tariff_name, **base_params},
+        )
 
     async def fetch_tariffs(
         self,
@@ -208,26 +216,15 @@ class EkzTariffsApi(_EkzApiBase):
             end=end,
         )
 
-        slots = self._parse_tariff_slots(data, incl_vat=incl_vat)
-
+        regional_price = 0.0
         if regional_fee and regional_fee != REGIONAL_FEE_NONE:
-            regional_price = await self._fetch_regional_fee_price(
-                regional_fee, start, end
-            )
-            if regional_price is not None:
-                if incl_vat:
-                    regional_price = regional_price * (1 + VAT_RATE)
-                slots = [
-                    replace(
-                        s,
-                        price_chf_per_kwh=round(
-                            s.price_chf_per_kwh + regional_price, 4
-                        ),
-                    )
-                    for s in slots
-                ]
+            fetched_fee = await self._fetch_regional_fee_price(regional_fee, start, end)
+            if fetched_fee is not None:
+                regional_price = fetched_fee
 
-        return slots
+        return self._parse_tariff_slots(
+            data, incl_vat=incl_vat, regional_price=regional_price
+        )
 
     async def _fetch_regional_fee_price(
         self, fee_name: str, start: datetime, end: datetime
@@ -253,7 +250,10 @@ class EkzTariffsApi(_EkzApiBase):
         return None
 
     def _parse_tariff_slots(
-        self, data: dict[str, Any], incl_vat: bool = False
+        self,
+        data: dict[str, Any],
+        incl_vat: bool = False,
+        regional_price: float = 0.0,
     ) -> list[TariffSlot]:
         """Parse tariff slots from an API v1 or v2 response."""
         slots: list[TariffSlot] = []
@@ -265,6 +265,7 @@ class EkzTariffsApi(_EkzApiBase):
             price_val = _extract_chf_kwh(item.get("integrated"))
             if price_val is None:
                 continue
+            price_val += regional_price
             if incl_vat:
                 price_val = price_val * (1 + VAT_RATE)
 
@@ -282,7 +283,7 @@ class EkzTariffsApi(_EkzApiBase):
                 )
             )
 
-        slots.sort(key=lambda s: s.start)
+        slots.sort(key=lambda s: dt_util.as_utc(s.start))
         return slots
 
 
@@ -312,6 +313,73 @@ class EkzTariffsOAuthApi(_EkzApiBase):
             "Authorization": f"Bearer {self._oauth_session.token['access_token']}",
         }
 
+    def _record_version_for_error(self, version: ApiVersion) -> None:
+        if version == "v2":
+            self._mark_v2_active()
+        elif self._forced_version != "v1":
+            self._mark_v1_fallback()
+
+    async def _handle_customer_tariffs_response(
+        self, resp: ClientResponse, version: ApiVersion
+    ) -> None:
+        if resp.status == 200:
+            return
+        error_text = await resp.text()
+        if resp.status == 401 or (version == "v1" and resp.status == 403):
+            _LOGGER.debug(
+                "Customer tariffs %s auth failed with %s: %s",
+                version,
+                resp.status,
+                error_text,
+            )
+            self._record_version_for_error(version)
+            raise EkzAuthError(
+                f"Customer tariffs request unauthorized (HTTP {resp.status})"
+            )
+        if (version == "v2" and resp.status == 403) or (
+            version == "v1" and resp.status == 400
+        ):
+            _LOGGER.debug(
+                "Customer tariffs %s EMS not linked (HTTP %s): %s",
+                version,
+                resp.status,
+                error_text,
+            )
+            self._record_version_for_error(version)
+            raise EkzEmsNotLinkedError(
+                f"EMS instance is not linked (HTTP {resp.status})"
+            )
+        _LOGGER.debug(
+            "Customer tariffs %s request failed with %s: %s",
+            version,
+            resp.status,
+            error_text,
+        )
+
+    async def _handle_ems_link_response(
+        self, resp: ClientResponse, version: ApiVersion
+    ) -> None:
+        if resp.status == 200:
+            return
+        error_text = await resp.text()
+        if resp.status in (401, 403):
+            _LOGGER.debug(
+                "EMS link status %s auth failed with %s: %s",
+                version,
+                resp.status,
+                error_text,
+            )
+            self._record_version_for_error(version)
+            raise EkzAuthError(
+                f"EMS link status request unauthorized (HTTP {resp.status})"
+            )
+        _LOGGER.debug(
+            "EMS link status %s check failed with %s: %s",
+            version,
+            resp.status,
+            error_text,
+        )
+
     async def fetch_customer_tariffs(
         self,
         ems_instance_id: str,
@@ -329,95 +397,15 @@ class EkzTariffsOAuthApi(_EkzApiBase):
             "start_timestamp": start.isoformat(timespec="seconds"),
             "end_timestamp": end.isoformat(timespec="seconds"),
         }
-
         headers = await self._get_headers()
-        data: dict[str, Any] | None = None
-
-        if self._should_try_v2():
-            v2_url = f"{API_BASE_V2}{API_CUSTOMER_TARIFFS_PATH}"
-            async with self._session.get(
-                v2_url, params=params, headers=headers, timeout=_REQUEST_TIMEOUT
-            ) as resp:
-                if (
-                    resp.status in V2_UNAVAILABLE_STATUSES
-                    and self._forced_version != "v2"
-                ):
-                    _LOGGER.debug(
-                        "EKZ API v2 customerTariffs unavailable (HTTP %s); falling back to v1",
-                        resp.status,
-                    )
-                else:
-                    if resp.status == 401:
-                        error_text = await resp.text()
-                        _LOGGER.debug(
-                            "Customer tariffs v2 auth failed with %s: %s",
-                            resp.status,
-                            error_text,
-                        )
-                        self._mark_v2_active()
-                        raise EkzAuthError(
-                            f"Customer tariffs request unauthorized (HTTP {resp.status})"
-                        )
-                    if resp.status == 403:
-                        # EKZ API v2 returns 403 on /v2/customerTariffs when EMS is unlinked.
-                        error_text = await resp.text()
-                        _LOGGER.debug(
-                            "Customer tariffs v2 EMS not linked (HTTP 403): %s",
-                            error_text,
-                        )
-                        self._mark_v2_active()
-                        raise EkzEmsNotLinkedError(
-                            "EMS instance is not linked (HTTP 403)"
-                        )
-                    if resp.status != 200:
-                        error_text = await resp.text()
-                        _LOGGER.debug(
-                            "Customer tariffs v2 request failed with %s: %s",
-                            resp.status,
-                            error_text,
-                        )
-                    resp.raise_for_status()
-                    self._mark_v2_active()
-                    data = await resp.json()
-
-        if data is None:
-            v1_url = f"{API_BASE_V1}{API_CUSTOMER_TARIFFS_PATH}"
-            async with self._session.get(
-                v1_url, params=params, headers=headers, timeout=_REQUEST_TIMEOUT
-            ) as resp:
-                if resp.status in (401, 403):
-                    error_text = await resp.text()
-                    _LOGGER.debug(
-                        "Customer tariffs v1 auth failed with %s: %s",
-                        resp.status,
-                        error_text,
-                    )
-                    if self._forced_version != "v1":
-                        self._mark_v1_fallback()
-                    raise EkzAuthError(
-                        f"Customer tariffs request unauthorized (HTTP {resp.status})"
-                    )
-                if resp.status == 400:
-                    # EKZ API v1 returns 400 on /v1/customerTariffs when EMS is unlinked.
-                    error_text = await resp.text()
-                    _LOGGER.debug(
-                        "Customer tariffs v1 EMS not linked (HTTP 400): %s",
-                        error_text,
-                    )
-                    if self._forced_version != "v1":
-                        self._mark_v1_fallback()
-                    raise EkzEmsNotLinkedError("EMS instance is not linked (HTTP 400)")
-                if resp.status != 200:
-                    error_text = await resp.text()
-                    _LOGGER.debug(
-                        "Customer tariffs v1 request failed with %s: %s",
-                        resp.status,
-                        error_text,
-                    )
-                resp.raise_for_status()
-                if self._forced_version != "v1":
-                    self._mark_v1_fallback()
-                data = await resp.json()
+        data = await self._get_json_with_fallback(
+            v2_url=f"{API_BASE_V2}{API_CUSTOMER_TARIFFS_PATH}",
+            v2_params=params,
+            v1_url=f"{API_BASE_V1}{API_CUSTOMER_TARIFFS_PATH}",
+            v1_params=params,
+            headers=headers,
+            on_response=self._handle_customer_tariffs_response,
+        )
 
         # Parse the response — /customerTariffs returns all tariff types
         # (integrated, integrated_complete [v2], regional_fees, feed_in, etc.)
@@ -461,80 +449,8 @@ class EkzTariffsOAuthApi(_EkzApiBase):
                 )
             )
 
-        slots.sort(key=lambda s: s.start)
+        slots.sort(key=lambda s: dt_util.as_utc(s.start))
         return slots
-
-    async def _get_ems_link_json(
-        self, params: dict[str, str] | None = None
-    ) -> dict[str, Any]:
-        """GET /v2/emsLink with automatic fallback to /v1/emsLinkStatus."""
-        headers = await self._get_headers()
-
-        if self._should_try_v2():
-            v2_url = f"{API_BASE_V2}{API_EMS_LINK_PATH}"
-            async with self._session.get(
-                v2_url, params=params, headers=headers, timeout=_REQUEST_TIMEOUT
-            ) as resp:
-                if (
-                    resp.status in V2_UNAVAILABLE_STATUSES
-                    and self._forced_version != "v2"
-                ):
-                    _LOGGER.debug(
-                        "EKZ API v2 emsLink unavailable (HTTP %s); falling back to v1 emsLinkStatus",
-                        resp.status,
-                    )
-                else:
-                    if resp.status in (401, 403):
-                        error_text = await resp.text()
-                        _LOGGER.debug(
-                            "EMS link status v2 auth failed with %s: %s",
-                            resp.status,
-                            error_text,
-                        )
-                        self._mark_v2_active()
-                        raise EkzAuthError(
-                            f"EMS link status request unauthorized (HTTP {resp.status})"
-                        )
-                    if resp.status != 200:
-                        error_text = await resp.text()
-                        _LOGGER.debug(
-                            "EMS link status v2 check failed with %s: %s",
-                            resp.status,
-                            error_text,
-                        )
-                    resp.raise_for_status()
-                    self._mark_v2_active()
-                    data_v2: dict[str, Any] = await resp.json()
-                    return data_v2
-
-        v1_url = f"{API_BASE_V1}{API_EMS_LINK_STATUS_PATH}"
-        async with self._session.get(
-            v1_url, params=params, headers=headers, timeout=_REQUEST_TIMEOUT
-        ) as resp:
-            if resp.status in (401, 403):
-                error_text = await resp.text()
-                _LOGGER.debug(
-                    "EMS link status v1 auth failed with %s: %s",
-                    resp.status,
-                    error_text,
-                )
-                if self._forced_version != "v1":
-                    self._mark_v1_fallback()
-                raise EkzAuthError(
-                    f"EMS link status request unauthorized (HTTP {resp.status})"
-                )
-            if resp.status != 200:
-                error_text = await resp.text()
-                _LOGGER.debug(
-                    "EMS link status v1 check failed with %s: %s",
-                    resp.status,
-                    error_text,
-                )
-            resp.raise_for_status()
-            if self._forced_version != "v1":
-                self._mark_v1_fallback()
-            data_v1: dict[str, Any] = await resp.json()
-            return data_v1
 
     async def check_ems_link_status(
         self, ems_instance_id: str, redirect_uri: str
@@ -545,7 +461,15 @@ class EkzTariffsOAuthApi(_EkzApiBase):
             "redirect_uri": redirect_uri,
         }
         _LOGGER.debug("Checking EMS link status for instance: %s", ems_instance_id)
-        data = await self._get_ems_link_json(params=params)
+        headers = await self._get_headers()
+        data = await self._get_json_with_fallback(
+            v2_url=f"{API_BASE_V2}{API_EMS_LINK_PATH}",
+            v2_params=params,
+            v1_url=f"{API_BASE_V1}{API_EMS_LINK_STATUS_PATH}",
+            v1_params=params,
+            headers=headers,
+            on_response=self._handle_ems_link_response,
+        )
         _LOGGER.debug("EMS link status response: %s", data)
         return data
 
@@ -586,16 +510,3 @@ class EkzTariffsOAuthApi(_EkzApiBase):
             self._mark_v2_active()
             data: dict[str, Any] = await resp.json()
             return data
-
-    async def fetch_ems_link_status(self) -> EMSLinkStatus:
-        """Fetch EMS link status from authenticated API (simple check)."""
-        data = await self._get_ems_link_json()
-        is_linked = (
-            data["link_status"] == "link_established"
-            if "link_status" in data
-            else bool(data.get("is_linked", False))
-        )
-        return EMSLinkStatus(
-            is_linked=is_linked,
-            ems_instance_id=data.get("ems_instance_id"),
-        )

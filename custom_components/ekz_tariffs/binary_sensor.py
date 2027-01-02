@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from homeassistant.components.binary_sensor import (
     BinarySensorDeviceClass,
@@ -23,6 +23,21 @@ from .sensor_cheapest_hours import EkzHoursQuantileSensor
 from .sensor_in_window import EkzInConsecutiveWindowSensor
 
 PARALLEL_UPDATES = 0
+
+QUANTILE_SENSORS: tuple[tuple[float, Literal["cheapest", "most_expensive"]], ...] = (
+    (0.25, "cheapest"),
+    (0.10, "cheapest"),
+    (0.50, "cheapest"),
+    (0.25, "most_expensive"),
+    (0.10, "most_expensive"),
+)
+
+IN_WINDOW_SENSORS: tuple[tuple[int, Literal["cheapest", "most_expensive"]], ...] = (
+    (2, "cheapest"),
+    (4, "cheapest"),
+    (2, "most_expensive"),
+    (4, "most_expensive"),
+)
 
 
 class EkzVatIncludedSensor(EkzTariffsEntity, BinarySensorEntity):
@@ -62,6 +77,7 @@ class EkzEmsLinkStatusSensor(EkzEmsEntity, BinarySensorEntity):
     _attr_device_class = BinarySensorDeviceClass.CONNECTIVITY
     _attr_entity_category = EntityCategory.DIAGNOSTIC
     _attr_translation_key = "ems_link_status"
+    _unrecorded_attributes = frozenset({"linking_url"})
 
     def __init__(
         self,
@@ -115,48 +131,25 @@ async def async_setup_entry(
     include_vat = bool(entry.data.get(CONF_INCLUDE_VAT, False))
 
     entities: list[BinarySensorEntity] = [
-        EkzHoursQuantileSensor(
-            entry.entry_id, tariff_name, coordinator, quantile=0.25, mode="cheapest"
+        *(
+            EkzHoursQuantileSensor(
+                entry.entry_id,
+                tariff_name,
+                coordinator,
+                quantile=quantile,
+                mode=mode,
+            )
+            for quantile, mode in QUANTILE_SENSORS
         ),
-        EkzHoursQuantileSensor(
-            entry.entry_id, tariff_name, coordinator, quantile=0.10, mode="cheapest"
-        ),
-        EkzHoursQuantileSensor(
-            entry.entry_id, tariff_name, coordinator, quantile=0.50, mode="cheapest"
-        ),
-        EkzHoursQuantileSensor(
-            entry.entry_id,
-            tariff_name,
-            coordinator,
-            quantile=0.25,
-            mode="most_expensive",
-        ),
-        EkzHoursQuantileSensor(
-            entry.entry_id,
-            tariff_name,
-            coordinator,
-            quantile=0.10,
-            mode="most_expensive",
-        ),
-        EkzInConsecutiveWindowSensor(
-            entry.entry_id, tariff_name, coordinator, window_hours=2, mode="cheapest"
-        ),
-        EkzInConsecutiveWindowSensor(
-            entry.entry_id, tariff_name, coordinator, window_hours=4, mode="cheapest"
-        ),
-        EkzInConsecutiveWindowSensor(
-            entry.entry_id,
-            tariff_name,
-            coordinator,
-            window_hours=2,
-            mode="most_expensive",
-        ),
-        EkzInConsecutiveWindowSensor(
-            entry.entry_id,
-            tariff_name,
-            coordinator,
-            window_hours=4,
-            mode="most_expensive",
+        *(
+            EkzInConsecutiveWindowSensor(
+                entry.entry_id,
+                tariff_name,
+                coordinator,
+                window_hours=window_hours,
+                mode=mode,
+            )
+            for window_hours, mode in IN_WINDOW_SENSORS
         ),
         EkzVatIncludedSensor(entry.entry_id, coordinator, include_vat),
     ]

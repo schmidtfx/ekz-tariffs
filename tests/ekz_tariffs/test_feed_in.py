@@ -62,7 +62,7 @@ async def test_feed_in_price_sensor_with_schedule(
 
     attrs = state.attributes
     assert attrs["slot_start"] == start.isoformat()
-    assert attrs["slot_end"] == (start + dt.timedelta(minutes=15)).isoformat()
+    assert attrs["slot_end"] == (start + dt.timedelta(minutes=30)).isoformat()
 
     schedule = attrs["schedule"]
     assert len(schedule) == 4
@@ -72,7 +72,7 @@ async def test_feed_in_price_sensor_with_schedule(
         "feed_in_chf_per_kwh": 0.08,
     }
     assert schedule[3]["feed_in_chf_per_kwh"] == 0.10
-    assert attrs["next_change"] == (start + dt.timedelta(minutes=15)).isoformat()
+    assert attrs["next_change"] == (start + dt.timedelta(minutes=30)).isoformat()
 
 
 def test_parse_slots_extracts_feed_in():
